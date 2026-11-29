@@ -6,21 +6,19 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.PersistableBundle;
 import android.util.Log;
 
-import java.lang.reflect.Array;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 
 import black.android.app.BRActivity;
 import black.android.app.BRActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
+import top.niunaijun.blackbox.fake.hook.VirtualKeyStoreHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.fake.service.ILocationManagerProxy;
@@ -53,10 +51,13 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void injectHook() {
         try {
             Instrumentation mInstrumentation = getCurrInstrumentation();
-            if (mInstrumentation == this || checkInstrumentation(mInstrumentation))
+            if (mInstrumentation == this || checkInstrumentation(mInstrumentation)) {
+                VirtualKeyStoreHook.install(BlackBoxCore.getContext());
                 return;
+            }
             mBaseInstrumentation = mInstrumentation;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInstrumentation(this);
+            VirtualKeyStoreHook.install(BlackBoxCore.getContext());
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -82,7 +83,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         }
         do {
             assert clazz != null;
-            var fields = clazz.getDeclaredFields();
+            Field[] fields = clazz.getDeclaredFields();
             for (Field field : fields) {
                 if (Instrumentation.class.isAssignableFrom(field.getType())) {
                     field.setAccessible(true);
@@ -107,6 +108,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     private void checkActivity(Activity activity) {
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
+        VirtualKeyStoreHook.install(activity);
         HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkHCallback();
         HookManager.get().checkEnv(IActivityClientProxy.class);
@@ -122,7 +124,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     @Override
-    public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+    public Application newApplication(ClassLoader cl, String className, Context context)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        VirtualKeyStoreHook.install(context);
         ContextCompat.fix(context);
         return super.newApplication(cl, className, context);
     }
@@ -141,6 +145,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
+        VirtualKeyStoreHook.install(app);
         checkHCallback();
         super.callApplicationOnCreate(app);
     }
@@ -149,40 +154,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public ActivityResult execStartActivity(
             Context who, IBinder contextThread, IBinder token, Activity target,
             Intent intent, int requestCode, Bundle options) {
-        if (intent != null && "android.content.pm.action.REQUEST_PERMISSIONS".equals(intent.getAction()) && target != null) {
-            var permissions = intent.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES");
-            if (permissions != null) {
-                var grantResults = new int[permissions.length];
-                for (int i = 0; i < permissions.length; i++) {
-                    Array.setInt(grantResults, i, PackageManager.PERMISSION_GRANTED);
-                }
-                final var finalPerms = permissions;
-                final var finalResults = grantResults;
-                target.runOnUiThread(() -> {
-                    try {
-                        Method m = Activity.class.getDeclaredMethod("onRequestPermissionsResult", int.class, String[].class, int[].class);
-                        m.setAccessible(true);
-                        m.invoke(target, requestCode, finalPerms, finalResults);
-                    } catch (Throwable ignored) {
-                    }
-                });
-                return null;
-            }
-        }
-        try {
-            return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
-        } catch (Throwable t) {
-            if (t instanceof RuntimeException) throw (RuntimeException) t;
-            throw new RuntimeException(t);
-        }
-    }
-
-    public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
-        try {
-            return super.newActivity(cl, className, intent);
-        } catch (ClassNotFoundException e) {
-            return mBaseInstrumentation.newActivity(cl, className, intent);
-        }
+        VirtualKeyStoreHook.install(who);
+        return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
     }
 }
-
