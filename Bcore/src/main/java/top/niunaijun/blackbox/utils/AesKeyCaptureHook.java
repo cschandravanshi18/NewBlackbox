@@ -14,6 +14,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.hook.VirtualKeyStoreHook;
 
 public class AesKeyCaptureHook {
     private static final String TAG = "AesKeyCapture";
@@ -102,8 +103,15 @@ public class AesKeyCaptureHook {
         String b64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
         if (!hex.equals(sLastCapturedHex)) {
             sLastCapturedHex = hex;
-            Log.i(TAG, "[" + source + "] AES-" + (keyBytes.length * 8)
-                    + " hex=" + hex + " b64=" + b64);
+            String msg = "[" + source + "] AES-" + (keyBytes.length * 8)
+                    + " hex=" + hex + " b64=" + b64;
+            Log.i(TAG, msg);
+            VirtualKeyStoreHook.recordAndPersistValue(
+                    "aes_capture:" + source,
+                    hex,
+                    b64,
+                    "bits=" + (keyBytes.length * 8)
+            );
         }
     }
 
