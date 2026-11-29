@@ -40,6 +40,8 @@ public class AesKeyCaptureHook {
             return;
         }
 
+        VirtualKeyStoreHook.onBytesProcessed("AesCandidate:" + source, raw);
+
         if (raw.length == 24 || raw.length == 44) {
             try {
                 String text = new String(raw, StandardCharsets.US_ASCII).trim();
@@ -61,6 +63,7 @@ public class AesKeyCaptureHook {
         if (!isTarget() || key == null) {
             return;
         }
+        VirtualKeyStoreHook.onKeyProvided("AesKeyObj:" + source, key.getAlgorithm(), key);
         try {
             if (key instanceof SecretKeySpec) {
                 SecretKeySpec spec = (SecretKeySpec) key;
