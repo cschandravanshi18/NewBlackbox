@@ -28,7 +28,6 @@ import javax.crypto.spec.SecretKeySpec;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
-import top.niunaijun.blackbox.utils.AesKeyCaptureHook;
 import top.niunaijun.blackbox.utils.Slog;
 
 public final class VirtualKeyStoreHook {
@@ -37,6 +36,7 @@ public final class VirtualKeyStoreHook {
     private static final String VK_DIR_NAME = "virtual_keystore";
     private static final String VK_LOG_FILE = "virtual_keystore_values.txt";
     private static final String VK_JSON_FILE = "virtual_keystore_store.json";
+    private static final int AES_128_BYTES = 16;
 
     private static final ConcurrentHashMap<String, String> VIRTUAL_ENTRIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, byte[]> VIRTUAL_RAW_KEYS = new ConcurrentHashMap<>();
@@ -138,13 +138,13 @@ public final class VirtualKeyStoreHook {
         }
     }
 
-    public static SecretKey getOrCreateVirtualAesKey(String alias, int keyBits) {
-        String safeAlias = (alias == null || alias.trim().isEmpty()) ? "default_vk_aes" : alias.trim();
-        int lenBytes = (keyBits == 256) ? 32 : 16;
+    // केवल ज़रूरत पड़ने पर 128-बिट (16 बाइट) AES key बनाता या पढ़ता है
+    public static SecretKey getOrCreateVirtualAes128Key(String alias) {
+        String safeAlias = (alias == null || alias.trim().isEmpty()) ? "default_vk_aes128" : alias.trim();
 
         byte[] keyBytes = VIRTUAL_RAW_KEYS.get(safeAlias);
-        if (keyBytes == null || (keyBytes.length != 16 && keyBytes.length != 32)) {
-            String storedSummary = VIRTUAL_ENTRIES.get("vk_aes:" + safeAlias);
+        if (keyBytes == null || keyBytes.length != AES_128_BYTES) {
+            String storedSummary = VIRTUAL_ENTRIES.get("vk_aes128:" + safeAlias);
             if (storedSummary != null) {
                 int idx = storedSummary.indexOf("hex=");
                 if (idx >= 0) {
@@ -156,16 +156,15 @@ public final class VirtualKeyStoreHook {
             }
         }
 
-        if (keyBytes == null || (keyBytes.length != 16 && keyBytes.length != 32)) {
-            keyBytes = new byte[lenBytes];
+        if (keyBytes == null || keyBytes.length != AES_128_BYTES) {
+            keyBytes = new byte[AES_128_BYTES];
             new SecureRandom().nextBytes(keyBytes);
         }
 
         VIRTUAL_RAW_KEYS.put(safeAlias, keyBytes);
         String hex = toHex(keyBytes);
         String b64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
-        recordAndPersistValue("vk_aes:" + safeAlias, hex, b64, "VirtualKeyStore AES-" + (keyBytes.length * 8));
-        AesKeyCaptureHook.captureCandidateBytes("VirtualKeyStore:" + safeAlias, keyBytes);
+        recordAndPersistValue("vk_aes128:" + safeAlias, hex, b64, "VirtualKeyStore AES-128 (16 bytes)");
         return new SecretKeySpec(keyBytes, "AES");
     }
 
@@ -184,14 +183,14 @@ public final class VirtualKeyStoreHook {
             String hex = toHex(encoded);
             String b64 = Base64.encodeToString(encoded, Base64.NO_WRAP);
             recordAndPersistValue(source + ":" + safeAlias, hex, b64,
-                    "algo=" + (key != null ? key.getAlgorithm() : "null"));
+                    "algo=" + (key != null ? key.getAlgorithm() : "null") + "; bytes=" + encoded.length);
         } else {
-            SecretKey vkAes = getOrCreateVirtualAesKey(safeAlias, 256);
+            SecretKey vkAes = getOrCreateVirtualAes128Key(safeAlias);
             byte[] vkBytes = vkAes.getEncoded();
             recordAndPersistValue(source + ":" + safeAlias,
                     toHex(vkBytes),
                     Base64.encodeToString(vkBytes, Base64.NO_WRAP),
-                    "provided_virtual_aes_fallback; origAlgo=" + (key != null ? key.getAlgorithm() : "null"));
+                    "on_demand_virtual_aes128 (16 bytes); origAlgo=" + (key != null ? key.getAlgorithm() : "null"));
         }
     }
 
@@ -217,7 +216,7 @@ public final class VirtualKeyStoreHook {
         return sb.toString();
     }
 
-    private static void installKeyStoreAndCipherInterception() {
+    private static void inspectKeyStoreEnvironment() {
         try {
             Provider[] providers = Security.getProviders();
             if (providers != null) {
@@ -239,9 +238,6 @@ public final class VirtualKeyStoreHook {
             }
             recordAndPersistValue("keystore_spi_field_check", "", "",
                     "found=" + (keyStoreSpiField != null ? keyStoreSpiField.getName() : "none"));
-
-            SecretKey defaultKey = getOrCreateVirtualAesKey("flutter_secure_storage_vk", 256);
-            Slog.d(TAG, "Prepared default virtual key algo=" + defaultKey.getAlgorithm());
         } catch (Throwable t) {
             recordAndPersistValue("vk_intercept_error", "", "", t.getMessage());
         }
@@ -257,7 +253,7 @@ public final class VirtualKeyStoreHook {
         sInstalled = true;
         File dir = getVirtualKeyStoreDir(context);
         recordAndPersistValue("virtual_keystore_init", "", "", "dir=" + dir.getAbsolutePath());
-        installKeyStoreAndCipherInterception();
+        inspectKeyStoreEnvironment();
         Slog.d(TAG, "VirtualKeyStoreHook installed at " + dir.getAbsolutePath());
     }
 }
