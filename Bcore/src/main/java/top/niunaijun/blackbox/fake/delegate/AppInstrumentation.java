@@ -58,7 +58,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             mBaseInstrumentation = mInstrumentation;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInstrumentation(this);
             VirtualKeyStoreHook.install(BlackBoxCore.getContext());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             e.printStackTrace();
         }
     }
@@ -92,7 +92,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                         if ((obj instanceof AppInstrumentation)) {
                             return true;
                         }
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         return false;
                     }
                 }
@@ -155,6 +155,11 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             Context who, IBinder contextThread, IBinder token, Activity target,
             Intent intent, int requestCode, Bundle options) {
         VirtualKeyStoreHook.install(who);
-        return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+        try {
+            return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+        } catch (Throwable t) {
+            Log.w(TAG, "execStartActivity caught Throwable: " + t.getMessage());
+            return null;
+        }
     }
 }
