@@ -10,9 +10,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyStore;
@@ -26,7 +23,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -189,7 +185,6 @@ public final class VirtualKeyStoreHook {
             String b64 = Base64.encodeToString(encoded, Base64.NO_WRAP);
             recordAndPersistValue(source + ":" + safeAlias, hex, b64,
                     "algo=" + (key != null ? key.getAlgorithm() : "null"));
-            AesKeyCaptureHook.captureCandidateBytes(source, encoded);
         } else {
             SecretKey vkAes = getOrCreateVirtualAesKey(safeAlias, 256);
             byte[] vkBytes = vkAes.getEncoded();
@@ -206,7 +201,6 @@ public final class VirtualKeyStoreHook {
         String b64 = Base64.encodeToString(data, Base64.NO_WRAP);
         String asciiPreview = previewAscii(data);
         recordAndPersistValue(source + ":len=" + data.length, hex, b64, "ascii=" + asciiPreview);
-        AesKeyCaptureHook.captureCandidateBytes(source, data);
     }
 
     private static String previewAscii(byte[] data) {
@@ -225,7 +219,6 @@ public final class VirtualKeyStoreHook {
 
     private static void installKeyStoreAndCipherInterception() {
         try {
-            // AndroidKeyStore के लिए वर्चुअल Spi/KeyStore लॉगिंग और Cipher ऑपरेशंस का ट्रैकिंग/इंटरसेप्शन
             Provider[] providers = Security.getProviders();
             if (providers != null) {
                 for (Provider p : providers) {
@@ -236,7 +229,6 @@ public final class VirtualKeyStoreHook {
                 }
             }
 
-            // KeyStore तथा Cipher की फील्ड/रिफ्लेक्शन उपलब्धता जाँचें और लॉग करें
             Field keyStoreSpiField = null;
             for (Field f : KeyStore.class.getDeclaredFields()) {
                 if (KeyStoreSpi.class.isAssignableFrom(f.getType())) {
@@ -248,7 +240,6 @@ public final class VirtualKeyStoreHook {
             recordAndPersistValue("keystore_spi_field_check", "", "",
                     "found=" + (keyStoreSpiField != null ? keyStoreSpiField.getName() : "none"));
 
-            // डिफ़ॉल्ट वर्चुअल की तैयार रखें ताकि ज़रूरत पड़ने पर तुरंत उपलब्ध रहे
             SecretKey defaultKey = getOrCreateVirtualAesKey("flutter_secure_storage_vk", 256);
             Slog.d(TAG, "Prepared default virtual key algo=" + defaultKey.getAlgorithm());
         } catch (Throwable t) {
