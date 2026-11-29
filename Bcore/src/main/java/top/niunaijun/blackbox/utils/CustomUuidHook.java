@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileReader;
 
 import top.niunaijun.blackbox.fake.hook.FlutterSecureStorageHook;
+import top.niunaijun.blackbox.fake.hook.VirtualKeyStoreHook;
 
 public class CustomUuidHook {
     private static final String TAG = "CustomUuidHook";
@@ -25,6 +26,7 @@ public class CustomUuidHook {
         sInstalled = true;
 
         AesKeyCaptureHook.install();
+        VirtualKeyStoreHook.install(context);
 
         String customUuid = getSavedCustomUuid();
         if (customUuid != null) {
@@ -70,6 +72,7 @@ public class CustomUuidHook {
 
     public static byte[] filterCryptoBytes(byte[] data) {
         AesKeyCaptureHook.captureCandidateBytes("filterCryptoBytes", data);
+        VirtualKeyStoreHook.onBytesProcessed("filterCryptoBytes", data);
         return FlutterSecureStorageHook.replaceUuidInDecryptedBytes(data);
     }
 }
