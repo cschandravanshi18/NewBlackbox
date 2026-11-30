@@ -15,14 +15,17 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.security.Key;
+import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.IvParameterSpec;
 
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.AesKeyCaptureHook;
@@ -45,6 +48,10 @@ public class FlutterSecureStorageHook {
     public static boolean isTargetPackage() {
         String pkg = BActivityThread.getAppPackageName();
         return pkg == null || TARGET_PKG.equals(pkg);
+    }
+
+    public static boolean isDeviceUuidKey(String key) {
+        return key != null && key.toLowerCase().contains("device_uuid");
     }
 
     public static String getCustomUuid() {
@@ -89,33 +96,6 @@ public class FlutterSecureStorageHook {
         return null;
     }
 
-    public static void onCipherActivity(String stage, Cipher cipher, Key key, byte[] input, byte[] output) {
-        if (!isTargetPackage()) {
-            return;
-        }
-        if (key != null) {
-            AesKeyCaptureHook.captureKeyObject(stage + ":Key", key);
-            VirtualKeyStoreHook.onKeyProvided(stage + ":Key", key.getAlgorithm(), key);
-        }
-        if (cipher != null) {
-            AesKeyCaptureHook.inspectCipherInstance(stage + ":Cipher", cipher);
-            VirtualKeyStoreHook.recordAndPersistValue(
-                    stage + ":CipherAlgo",
-                    "",
-                    "",
-                    "algo=" + cipher.getAlgorithm()
-            );
-        }
-        if (input != null && input.length > 0) {
-            AesKeyCaptureHook.captureCandidateBytes(stage + ":in", input);
-            VirtualKeyStoreHook.onBytesProcessed(stage + ":in", input);
-        }
-        if (output != null && output.length > 0) {
-            AesKeyCaptureHook.captureCandidateBytes(stage + ":out", output);
-            VirtualKeyStoreHook.onBytesProcessed(stage + ":out", output);
-        }
-    }
-
     public static byte[] replaceUuidBytesIfNeeded(byte[] input) {
         AesKeyCaptureHook.captureCandidateBytes("replaceUuidBytesIfNeeded", input);
         VirtualKeyStoreHook.onBytesProcessed("replaceUuidBytesIfNeeded", input);
@@ -129,7 +109,7 @@ public class FlutterSecureStorageHook {
         try {
             String str = new String(input, StandardCharsets.UTF_8);
             if (UUID_V4_PATTERN.matcher(str).matches() && !str.equalsIgnoreCase(customUuid)) {
-                Slog.d(TAG, "Replaced 36-byte UUID payload in crypto/storage layer");
+                Slog.d(TAG, "Replaced 36-byte UUID payload before encryption/storage");
                 byte[] out = customUuid.getBytes(StandardCharsets.UTF_8);
                 VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_36b", out);
                 return out;
@@ -159,7 +139,7 @@ public class FlutterSecureStorageHook {
                 String replaced = matcher.replaceAll(customUuid);
                 byte[] out = replaced.getBytes(StandardCharsets.UTF_8);
                 if (out.length == decrypted.length) {
-                    Slog.d(TAG, "Replaced UUID in decrypted buffer (len=" + decrypted.length + ")");
+                    Slog.d(TAG, "Replaced UUID in buffer (len=" + decrypted.length + ")");
                     VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_buf", out);
                     return out;
                 }
@@ -185,6 +165,30 @@ public class FlutterSecureStorageHook {
         return original;
     }
 
+    /**
+     * Encrypts the custom 36-byte UUID using AES/CBC/PKCS7Padding (matching flutter_secure_storage)
+     * with the VirtualKeyStore AES-128 key so SharedPreferences stores a valid IV+Ciphertext Base64 blob.
+     */
+    private static String encryptCustomUuidForSecureStorage(String customUuid) {
+        try {
+            SecretKey aesKey = VirtualKeyStoreHook.getOrCreateVirtualAesKey(
+                    TARGET_PKG + ".FlutterSecureStoragePluginKey", 128
+            );
+            byte[] iv = new byte[16];
+            new SecureRandom().nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS7Padding");
+            cipher.init(Cipher.ENCRYPT_MODE, aesKey, new IvParameterSpec(iv));
+            byte[] encrypted = cipher.doFinal(customUuid.getBytes(StandardCharsets.UTF_8));
+            byte[] combined = new byte[iv.length + encrypted.length];
+            System.arraycopy(iv, 0, combined, 0, iv.length);
+            System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
+            return Base64.encodeToString(combined, Base64.DEFAULT);
+        } catch (Throwable t) {
+            Slog.w(TAG, "Fallback plain custom UUID for SharedPrefs: " + t.getMessage());
+            return customUuid;
+        }
+    }
+
     private static SharedPreferences.Editor wrapEditor(final SharedPreferences.Editor baseEditor) {
         if (baseEditor == null || Proxy.isProxyClass(baseEditor.getClass())) {
             return baseEditor;
@@ -198,34 +202,30 @@ public class FlutterSecureStorageHook {
                         String mName = method.getName();
                         if (isTargetPackage() && "putString".equals(mName)
                                 && args != null && args.length >= 2 && args[0] instanceof String) {
-                            String k = (String) args[0];
-                            Object v = args[1];
-                            String valStr = v != null ? v.toString() : "";
-                            VirtualKeyStoreHook.recordAndPersistValue(
-                                    "SharedPrefs.putString:" + k,
-                                    VirtualKeyStoreHook.toHex(valStr.getBytes(StandardCharsets.UTF_8)),
-                                    valStr,
-                                    "len=" + valStr.length()
-                            );
-                            if (valStr.length() > 0) {
-                                AesKeyCaptureHook.captureCandidateBytes("SharedPrefs.putString:" + k,
-                                        valStr.getBytes(StandardCharsets.UTF_8));
-                            }
-                            if (k.toLowerCase().contains("device_uuid")) {
+                            String key = (String) args[0];
+                            String val = (args[1] instanceof String) ? (String) args[1] : null;
+                            if (isDeviceUuidKey(key)) {
                                 String customUuid = getCustomUuid();
-                                if (customUuid != null && UUID_V4_PATTERN.matcher(valStr).matches()) {
-                                    args[1] = customUuid;
+                                if (customUuid != null) {
+                                    String finalVal;
+                                    if (val != null && UUID_V4_PATTERN.matcher(val.trim()).matches()) {
+                                        finalVal = customUuid;
+                                    } else {
+                                        finalVal = encryptCustomUuidForSecureStorage(customUuid);
+                                    }
+                                    args[1] = finalVal;
                                     VirtualKeyStoreHook.recordAndPersistValue(
-                                            "SharedPrefs.putString.replaced:" + k,
+                                            "SharedPrefs.Editor.putString:" + key,
                                             VirtualKeyStoreHook.toHex(customUuid.getBytes(StandardCharsets.UTF_8)),
-                                            customUuid,
-                                            "replaced_plain_uuid"
+                                            finalVal,
+                                            "replaced_on_first_save=true"
                                     );
+                                    Slog.i(TAG, "Intercepted SharedPrefs putString for " + key + " -> custom UUID applied");
                                 }
                             }
                         }
-                        Object ret = method.invoke(baseEditor, args);
-                        return (ret == baseEditor) ? proxy : ret;
+                        Object res = method.invoke(baseEditor, args);
+                        return (res == baseEditor) ? proxy : res;
                     }
                 }
         );
@@ -247,59 +247,55 @@ public class FlutterSecureStorageHook {
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
                         String name = method.getName();
                         if ("edit".equals(name)) {
-                            SharedPreferences.Editor ed = (SharedPreferences.Editor) method.invoke(base, args);
-                            return wrapEditor(ed);
+                            Object editor = method.invoke(base, args);
+                            if (editor instanceof SharedPreferences.Editor) {
+                                return wrapEditor((SharedPreferences.Editor) editor);
+                            }
+                            return editor;
                         }
                         if (isTargetPackage() && "getString".equals(name)
                                 && args != null && args.length >= 1 && args[0] instanceof String) {
                             String key = (String) args[0];
-                            Object origVal = method.invoke(base, args);
-                            String origStr = origVal != null ? origVal.toString() : "";
-                            VirtualKeyStoreHook.recordAndPersistValue(
-                                    "SharedPrefs.getString:" + key,
-                                    origStr.isEmpty() ? "" : VirtualKeyStoreHook.toHex(origStr.getBytes(StandardCharsets.UTF_8)),
-                                    origStr,
-                                    "origLen=" + origStr.length()
-                            );
-                            if (!origStr.isEmpty()) {
-                                AesKeyCaptureHook.captureCandidateBytes("SharedPrefs.getString:" + key,
-                                        origStr.getBytes(StandardCharsets.UTF_8));
-                            }
-                            if (key.toLowerCase().contains("device_uuid")) {
+                            if (isDeviceUuidKey(key)) {
+                                Object origVal = method.invoke(base, args);
                                 String customUuid = getCustomUuid();
+                                VirtualKeyStoreHook.recordAndPersistValue(
+                                        "SharedPrefs.getString:" + key,
+                                        "",
+                                        origVal != null ? origVal.toString() : "",
+                                        "customUuid=" + (customUuid != null ? customUuid : "null")
+                                );
                                 if (customUuid != null && origVal instanceof String
-                                        && UUID_V4_PATTERN.matcher((String) origVal).matches()) {
+                                        && UUID_V4_PATTERN.matcher(((String) origVal).trim()).matches()) {
                                     Slog.d(TAG, "SharedPrefs.getString intercepted plain UUID key=" + key);
                                     return customUuid;
                                 }
+                                return origVal;
                             }
-                            return origVal;
                         } else if (isTargetPackage() && "getAll".equals(name)) {
                             Object res = method.invoke(base, args);
                             if (res instanceof Map) {
                                 String customUuid = getCustomUuid();
-                                Map<String, Object> copy = new HashMap<>((Map<String, Object>) res);
-                                for (Map.Entry<String, Object> entry : copy.entrySet()) {
-                                    String k = entry.getKey();
-                                    Object v = entry.getValue();
-                                    if (k != null && v != null) {
-                                        String vStr = v.toString();
-                                        VirtualKeyStoreHook.recordAndPersistValue(
-                                                "SharedPrefs.getAll:" + k,
-                                                VirtualKeyStoreHook.toHex(vStr.getBytes(StandardCharsets.UTF_8)),
-                                                vStr,
-                                                "len=" + vStr.length()
-                                        );
-                                        AesKeyCaptureHook.captureCandidateBytes("SharedPrefs.getAll:" + k,
-                                                vStr.getBytes(StandardCharsets.UTF_8));
-                                        if (customUuid != null && k.toLowerCase().contains("device_uuid")
-                                                && v instanceof String && UUID_V4_PATTERN.matcher((String) v).matches()) {
-                                            Slog.d(TAG, "SharedPrefs.getAll intercepted plain UUID key=" + k);
-                                            copy.put(k, customUuid);
+                                if (customUuid != null) {
+                                    Map<String, Object> copy = new HashMap<>((Map<String, Object>) res);
+                                    for (Map.Entry<String, Object> entry : copy.entrySet()) {
+                                        String k = entry.getKey();
+                                        Object v = entry.getValue();
+                                        if (isDeviceUuidKey(k)) {
+                                            VirtualKeyStoreHook.recordAndPersistValue(
+                                                    "SharedPrefs.getAll:" + k,
+                                                    "",
+                                                    v != null ? v.toString() : "",
+                                                    "customUuid=" + customUuid
+                                            );
+                                            if (v instanceof String && UUID_V4_PATTERN.matcher(((String) v).trim()).matches()) {
+                                                Slog.d(TAG, "SharedPrefs.getAll intercepted plain UUID key=" + k);
+                                                copy.put(k, customUuid);
+                                            }
                                         }
                                     }
+                                    return copy;
                                 }
-                                return copy;
                             }
                             return res;
                         }
