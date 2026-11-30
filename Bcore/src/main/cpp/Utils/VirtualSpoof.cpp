@@ -40,6 +40,7 @@ static bool g_ssl_logged_status = false;
 static bool g_crypto_hooked = false;
 static bool g_jni_hooked = false;
 static bool g_libapp_hooked = false;
+static int g_libapp_retry_count = 0;
 
 typedef struct ssl_st SSL;
 typedef struct evp_cipher_ctx_st EVP_CIPHER_CTX;
@@ -169,7 +170,6 @@ static bool try_patch_dart_string_obj(uintptr_t tagged_obj, const char* stage) {
     if (raw_ptr < 0x10000ULL) {
         return false;
     }
-    // Dart _OneByteString stores 36-char UUID starting at offset +0x0f
     char* str_data = reinterpret_cast<char*>(raw_ptr + DART_ONE_BYTE_STRING_DATA_OFF);
     if (is_uuid_v4_like(str_data, 36) && memcmp(str_data, g_custom_uuid, 36) != 0) {
         memcpy(str_data, g_custom_uuid, 36);
@@ -236,14 +236,18 @@ static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* dat
     int h2 = DobbyHook(save_target, (void*)my_dart_save_device_uuid, (void**)&orig_dart_save_device_uuid);
     int h3 = DobbyHook(read_target, (void*)my_dart_read_device_uuid, (void**)&orig_dart_read_device_uuid);
 
-    g_libapp_hooked = true;
-    LOGI("Hooked libapp.so at base=%p (UuidV4::generate=%d, saveDeviceUuid=%d, readDeviceUuid=%d)",
-         (void*)base, h1, h2, h3);
+    LOGI("libapp.so (%s) base=%p: UuidV4::generate=%d, saveDeviceUuid=%d, readDeviceUuid=%d",
+         info->dlpi_name, (void*)base, h1, h2, h3);
+
+    if (h1 == 0 || h2 == 0 || h3 == 0) {
+        g_libapp_hooked = true;
+    }
     return 1;
 }
 
 static void try_hook_libapp() {
-    if (!g_libapp_hooked) {
+    if (!g_libapp_hooked && g_libapp_retry_count < 15) {
+        g_libapp_retry_count++;
         xdl_iterate_phdr(hook_libapp_phdr_cb, nullptr, XDL_DEFAULT);
     }
 }
@@ -272,6 +276,7 @@ static int my_AES_set_encrypt_key(const uint8_t* userKey, const int bits, AES_KE
 }
 
 static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) {
+    try_hook_libapp();
     if (orig_GetByteArrayRegion) {
         orig_GetByteArrayRegion(env, array, start, len, buf);
     }
@@ -290,6 +295,7 @@ static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, js
 }
 
 static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) {
+    try_hook_libapp();
     if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
         log_candidate_aes_bytes("JNI_SetByteArrayRegion", buf, (size_t)len);
     }
@@ -527,6 +533,7 @@ static void dump_payload_chunks(const void* buf, size_t len, const char* source_
 }
 
 int my_ssl_write(SSL* ssl, const void* buf, int num) {
+    try_hook_libapp();
     if (buf && num > 0 && num <= 65536 && orig_ssl_write) {
         size_t len = (size_t)num;
         void* mut = malloc(len + 1);
@@ -544,6 +551,7 @@ int my_ssl_write(SSL* ssl, const void* buf, int num) {
 }
 
 int my_ssl_write_ex(SSL* ssl, const void* buf, size_t num, size_t* written) {
+    try_hook_libapp();
     if (buf && num > 0 && num <= 65536 && orig_ssl_write_ex) {
         void* mut = malloc(num + 1);
         if (mut) {
