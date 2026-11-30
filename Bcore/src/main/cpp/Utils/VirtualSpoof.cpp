@@ -221,7 +221,8 @@ static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* dat
     if (g_libapp_hooked || !info || !info->dlpi_name) {
         return 0;
     }
-    if (strstr(info->dlpi_name, "libapp.so") == nullptr) {
+    if (strstr(info->dlpi_name, "libapp") == nullptr &&
+        strstr(info->dlpi_name, "app.so") == nullptr) {
         return 0;
     }
     uintptr_t base = (uintptr_t)info->dlpi_addr;
@@ -241,12 +242,13 @@ static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* dat
 
     if (h1 == 0 || h2 == 0 || h3 == 0) {
         g_libapp_hooked = true;
+        return 1;
     }
-    return 1;
+    return 0;
 }
 
 static void try_hook_libapp() {
-    if (!g_libapp_hooked && g_libapp_retry_count < 15) {
+    if (!g_libapp_hooked && g_libapp_retry_count < 100) {
         g_libapp_retry_count++;
         xdl_iterate_phdr(hook_libapp_phdr_cb, nullptr, XDL_DEFAULT);
     }
@@ -827,6 +829,7 @@ int my_sqlite3_bind_text16(void* stmt, int idx, const void* val, int nBytes, voi
 
 static ssize_t (*orig_send)(int sockfd, const void *buf, size_t len, int flags) = nullptr;
 ssize_t my_send(int sockfd, const void *buf, size_t len, int flags) {
+    try_hook_libapp();
     bool replaced = false;
     if (buf && len >= 36 && len <= 32768) {
         void* mut = malloc(len + 1);
@@ -846,6 +849,7 @@ ssize_t my_send(int sockfd, const void *buf, size_t len, int flags) {
 
 static ssize_t (*orig_write)(int fd, const void *buf, size_t count) = nullptr;
 ssize_t my_write(int fd, const void *buf, size_t count) {
+    try_hook_libapp();
     log_candidate_aes_bytes("write_16_32", buf, count);
     bool replaced = false;
     if (buf && count >= 36 && count <= 32768) {
@@ -888,7 +892,7 @@ void* my_dlopen(const char* filename, int flags) {
     if (filename && (strstr(filename, "sqlite") || strstr(filename, "flutter") ||
                      strstr(filename, "cronet") || strstr(filename, "ssl") ||
                      strstr(filename, "crypto") || strstr(filename, "art") ||
-                     strstr(filename, "app.so"))) {
+                     strstr(filename, "app.so") || strstr(filename, "libapp"))) {
         hook_sqlite_in_lib("libsqlite.so");
         try_hook_flutter_ssl();
         hook_crypto_libs();
@@ -903,7 +907,7 @@ void* my_android_dlopen_ext(const char* filename, int flags, const void* extinfo
     if (filename && (strstr(filename, "sqlite") || strstr(filename, "flutter") ||
                      strstr(filename, "cronet") || strstr(filename, "ssl") ||
                      strstr(filename, "crypto") || strstr(filename, "art") ||
-                     strstr(filename, "app.so"))) {
+                     strstr(filename, "app.so") || strstr(filename, "libapp"))) {
         hook_sqlite_in_lib("libsqlite.so");
         try_hook_flutter_ssl();
         hook_crypto_libs();
