@@ -18,14 +18,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.AesKeyCaptureHook;
@@ -44,6 +45,7 @@ public class FlutterSecureStorageHook {
     private static volatile String cachedUuid = null;
     private static volatile long lastLoadTime = 0;
     private static volatile boolean loggedMissingUuid = false;
+    private static volatile byte[] sSessionAesKeyBytes = null;
 
     public static boolean isTargetPackage() {
         String pkg = BActivityThread.getAppPackageName();
@@ -165,15 +167,24 @@ public class FlutterSecureStorageHook {
         return original;
     }
 
-    /**
-     * Encrypts the custom 36-byte UUID using AES/CBC/PKCS7Padding (matching flutter_secure_storage)
-     * with the VirtualKeyStore AES-128 key so SharedPreferences stores a valid IV+Ciphertext Base64 blob.
-     */
+    private static synchronized SecretKey getOrCreateSessionAesKey() throws Exception {
+        if (sSessionAesKeyBytes == null || sSessionAesKeyBytes.length != 16) {
+            KeyGenerator kg = KeyGenerator.getInstance("AES");
+            kg.init(128, new SecureRandom());
+            sSessionAesKeyBytes = kg.generateKey().getEncoded();
+            VirtualKeyStoreHook.recordAndPersistValue(
+                    "session_aes_128",
+                    VirtualKeyStoreHook.toHex(sSessionAesKeyBytes),
+                    Base64.encodeToString(sSessionAesKeyBytes, Base64.NO_WRAP),
+                    "FlutterSecureStorageHook AES-128"
+            );
+        }
+        return new SecretKeySpec(sSessionAesKeyBytes, "AES");
+    }
+
     private static String encryptCustomUuidForSecureStorage(String customUuid) {
         try {
-            SecretKey aesKey = VirtualKeyStoreHook.getOrCreateVirtualAesKey(
-                    TARGET_PKG + ".FlutterSecureStoragePluginKey", 128
-            );
+            SecretKey aesKey = getOrCreateSessionAesKey();
             byte[] iv = new byte[16];
             new SecureRandom().nextBytes(iv);
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS7Padding");
