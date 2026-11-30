@@ -23,23 +23,16 @@
 #define LOGP(...) __android_log_print(ANDROID_LOG_INFO, PAYLOAD_TAG, __VA_ARGS__)
 #define LOGA(...) __android_log_print(ANDROID_LOG_INFO, AES_TAG, __VA_ARGS__)
 
-// Blutter offsets in libapp.so (arm64)
-static constexpr uintptr_t DART_UUIDV4_GENERATE_ADDR      = 0x4dd4c0ULL;
-static constexpr uintptr_t DART_SAVE_DEVICE_UUID_ADDR     = 0x4dcf48ULL;
-static constexpr uintptr_t DART_READ_DEVICE_UUID_ADDR     = 0x4ddfc0ULL;
-static constexpr uintptr_t DART_ONE_BYTE_STRING_DATA_OFF  = 0x0fULL;
-
 static char g_custom_uuid[64] = {0};
 static char g_last_aes_hex[129] = {0};
 static __thread bool g_in_log = false;
 static __thread bool g_in_aes_log = false;
-static __thread bool g_in_dart_uuid_patch = false;
 static bool g_ssl_write_hooked = false;
 static bool g_ssl_write_ex_hooked = false;
 static bool g_ssl_logged_status = false;
 static bool g_crypto_hooked = false;
 static bool g_jni_hooked = false;
-static bool g_libapp_hooked = false;
+static bool g_libapp_logged = false;
 static int g_libapp_retry_count = 0;
 
 typedef struct ssl_st SSL;
@@ -59,10 +52,6 @@ static int (*orig_AES_set_encrypt_key)(const uint8_t* userKey, const int bits, A
 
 static void (*orig_GetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) = nullptr;
 static void (*orig_SetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) = nullptr;
-
-static uintptr_t (*orig_dart_uuidv4_generate)(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) = nullptr;
-static uintptr_t (*orig_dart_save_device_uuid)(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) = nullptr;
-static uintptr_t (*orig_dart_read_device_uuid)(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) = nullptr;
 
 static bool load_custom_uuid() {
     const char* paths[] = {
@@ -161,62 +150,6 @@ static void log_candidate_aes_bytes(const char* src, const void* data, size_t le
     g_in_aes_log = false;
 }
 
-static bool try_patch_dart_string_obj(uintptr_t tagged_obj, const char* stage) {
-    ensure_uuid_loaded();
-    if (g_custom_uuid[0] == '\0' || tagged_obj == 0 || (tagged_obj & 0x1ULL) == 0) {
-        return false;
-    }
-    uintptr_t raw_ptr = tagged_obj & ~0x1ULL;
-    if (raw_ptr < 0x10000ULL) {
-        return false;
-    }
-    char* str_data = reinterpret_cast<char*>(raw_ptr + DART_ONE_BYTE_STRING_DATA_OFF);
-    if (is_uuid_v4_like(str_data, 36) && memcmp(str_data, g_custom_uuid, 36) != 0) {
-        memcpy(str_data, g_custom_uuid, 36);
-        LOGI("[Dart:%s] Patched 36-char UUID in heap object %p -> %s", stage, (void*)raw_ptr, g_custom_uuid);
-        return true;
-    }
-    return false;
-}
-
-static uintptr_t my_dart_uuidv4_generate(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) {
-    uintptr_t ret = orig_dart_uuidv4_generate ? orig_dart_uuidv4_generate(r0, r1, r2, r3) : 0;
-    if (!g_in_dart_uuid_patch) {
-        g_in_dart_uuid_patch = true;
-        try_patch_dart_string_obj(ret, "UuidV4::generate");
-        try_patch_dart_string_obj(r2, "UuidV4::generate:r2");
-        try_patch_dart_string_obj(r3, "UuidV4::generate:r3");
-        g_in_dart_uuid_patch = false;
-    }
-    return ret;
-}
-
-static uintptr_t my_dart_save_device_uuid(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) {
-    if (!g_in_dart_uuid_patch) {
-        g_in_dart_uuid_patch = true;
-        try_patch_dart_string_obj(r2, "saveDeviceUuid:r2");
-        try_patch_dart_string_obj(r3, "saveDeviceUuid:r3");
-        g_in_dart_uuid_patch = false;
-    }
-    uintptr_t ret = orig_dart_save_device_uuid ? orig_dart_save_device_uuid(r0, r1, r2, r3) : 0;
-    if (!g_in_dart_uuid_patch) {
-        g_in_dart_uuid_patch = true;
-        try_patch_dart_string_obj(ret, "saveDeviceUuid:ret");
-        g_in_dart_uuid_patch = false;
-    }
-    return ret;
-}
-
-static uintptr_t my_dart_read_device_uuid(uintptr_t r0, uintptr_t r1, uintptr_t r2, uintptr_t r3) {
-    uintptr_t ret = orig_dart_read_device_uuid ? orig_dart_read_device_uuid(r0, r1, r2, r3) : 0;
-    if (!g_in_dart_uuid_patch) {
-        g_in_dart_uuid_patch = true;
-        try_patch_dart_string_obj(ret, "readDeviceUuid:ret");
-        g_in_dart_uuid_patch = false;
-    }
-    return ret;
-}
-
 static bool is_actual_libapp_so(const char* name) {
     if (!name) {
         return false;
@@ -236,7 +169,7 @@ static bool is_actual_libapp_so(const char* name) {
 }
 
 static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* data) {
-    if (g_libapp_hooked || !info || !info->dlpi_name) {
+    if (g_libapp_logged || !info || !info->dlpi_name) {
         return 0;
     }
     if (!is_actual_libapp_so(info->dlpi_name)) {
@@ -246,23 +179,14 @@ static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* dat
     if (base == 0) {
         return 0;
     }
-    void* gen_target = reinterpret_cast<void*>(base + DART_UUIDV4_GENERATE_ADDR);
-    void* save_target = reinterpret_cast<void*>(base + DART_SAVE_DEVICE_UUID_ADDR);
-    void* read_target = reinterpret_cast<void*>(base + DART_READ_DEVICE_UUID_ADDR);
-
-    int h1 = DobbyHook(gen_target, (void*)my_dart_uuidv4_generate, (void**)&orig_dart_uuidv4_generate);
-    int h2 = DobbyHook(save_target, (void*)my_dart_save_device_uuid, (void**)&orig_dart_save_device_uuid);
-    int h3 = DobbyHook(read_target, (void*)my_dart_read_device_uuid, (void**)&orig_dart_read_device_uuid);
-
-    LOGI("libapp.so (%s) base=%p: UuidV4::generate=%d, saveDeviceUuid=%d, readDeviceUuid=%d",
-         info->dlpi_name, (void*)base, h1, h2, h3);
-
-    g_libapp_hooked = true;
+    LOGI("Detected real libapp.so (%s) base=%p (Dart AOT hook skipped to prevent SIGBUS)",
+         info->dlpi_name, (void*)base);
+    g_libapp_logged = true;
     return 1;
 }
 
 static void try_hook_libapp() {
-    if (!g_libapp_hooked && g_libapp_retry_count < 100) {
+    if (!g_libapp_logged && g_libapp_retry_count < 100) {
         g_libapp_retry_count++;
         xdl_iterate_phdr(hook_libapp_phdr_cb, nullptr, XDL_DEFAULT);
     }
