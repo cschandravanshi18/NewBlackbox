@@ -217,12 +217,29 @@ static uintptr_t my_dart_read_device_uuid(uintptr_t r0, uintptr_t r1, uintptr_t 
     return ret;
 }
 
+static bool is_actual_libapp_so(const char* name) {
+    if (!name) {
+        return false;
+    }
+    size_t len = strlen(name);
+    const char* s1 = "/libapp.so";
+    const char* s2 = "/app.so";
+    size_t l1 = strlen(s1);
+    size_t l2 = strlen(s2);
+    if (len >= l1 && strcmp(name + len - l1, s1) == 0) {
+        return true;
+    }
+    if (len >= l2 && strcmp(name + len - l2, s2) == 0) {
+        return true;
+    }
+    return strcmp(name, "libapp.so") == 0 || strcmp(name, "app.so") == 0;
+}
+
 static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* data) {
     if (g_libapp_hooked || !info || !info->dlpi_name) {
         return 0;
     }
-    if (strstr(info->dlpi_name, "libapp") == nullptr &&
-        strstr(info->dlpi_name, "app.so") == nullptr) {
+    if (!is_actual_libapp_so(info->dlpi_name)) {
         return 0;
     }
     uintptr_t base = (uintptr_t)info->dlpi_addr;
@@ -240,11 +257,8 @@ static int hook_libapp_phdr_cb(struct dl_phdr_info* info, size_t size, void* dat
     LOGI("libapp.so (%s) base=%p: UuidV4::generate=%d, saveDeviceUuid=%d, readDeviceUuid=%d",
          info->dlpi_name, (void*)base, h1, h2, h3);
 
-    if (h1 == 0 || h2 == 0 || h3 == 0) {
-        g_libapp_hooked = true;
-        return 1;
-    }
-    return 0;
+    g_libapp_hooked = true;
+    return 1;
 }
 
 static void try_hook_libapp() {
@@ -892,7 +906,7 @@ void* my_dlopen(const char* filename, int flags) {
     if (filename && (strstr(filename, "sqlite") || strstr(filename, "flutter") ||
                      strstr(filename, "cronet") || strstr(filename, "ssl") ||
                      strstr(filename, "crypto") || strstr(filename, "art") ||
-                     strstr(filename, "app.so") || strstr(filename, "libapp"))) {
+                     strstr(filename, "app.so") || strstr(filename, "libapp.so"))) {
         hook_sqlite_in_lib("libsqlite.so");
         try_hook_flutter_ssl();
         hook_crypto_libs();
@@ -907,7 +921,7 @@ void* my_android_dlopen_ext(const char* filename, int flags, const void* extinfo
     if (filename && (strstr(filename, "sqlite") || strstr(filename, "flutter") ||
                      strstr(filename, "cronet") || strstr(filename, "ssl") ||
                      strstr(filename, "crypto") || strstr(filename, "art") ||
-                     strstr(filename, "app.so") || strstr(filename, "libapp"))) {
+                     strstr(filename, "app.so") || strstr(filename, "libapp.so"))) {
         hook_sqlite_in_lib("libsqlite.so");
         try_hook_flutter_ssl();
         hook_crypto_libs();
