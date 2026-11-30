@@ -44,12 +44,74 @@ static void* (*orig_dlopen)(const char* filename, int flags) = nullptr;
 static void* (*orig_android_dlopen_ext)(const char* filename, int flags, const void* extinfo) = nullptr;
 
 static int (*orig_EVP_DecryptInit_ex)(EVP_CIPHER_CTX* ctx, const EVP_CIPHER* type, void* impl,
-                                   const uint8_t* key, const uint8_t* iv) = nullptr;
+                                      const uint8_t* key, const uint8_t* iv) = nullptr;
 static int (*orig_AES_set_decrypt_key)(const uint8_t* userKey, const int bits, AES_KEY* key) = nullptr;
 static int (*orig_AES_set_encrypt_key)(const uint8_t* userKey, const int bits, AES_KEY* key) = nullptr;
 
 static void (*orig_GetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) = nullptr;
 static void (*orig_SetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) = nullptr;
+
+static bool load_custom_uuid() {
+    const char* paths[] = {
+        "/data/user/0/top.niunaijun.blackbox/files/custom_device_uuid.txt",
+        "/data/data/top.niunaijun.blackbox/files/custom_device_uuid.txt",
+        "/sdcard/Download/BlackBoxShare/custom_device_uuid.txt",
+        "/storage/emulated/0/Download/BlackBoxShare/custom_device_uuid.txt"
+    };
+
+    for (size_t idx = 0; idx < sizeof(paths) / sizeof(paths[0]); idx++) {
+        FILE* f = fopen(paths[idx], "r");
+        if (!f) {
+            continue;
+        }
+        char buf[64] = {0};
+        if (fgets(buf, sizeof(buf), f)) {
+            size_t len = strlen(buf);
+            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+                buf[--len] = '\0';
+            }
+            if (len == 36) {
+                memset(g_custom_uuid, 0, sizeof(g_custom_uuid));
+                memcpy(g_custom_uuid, buf, 36);
+                g_custom_uuid[36] = '\0';
+                fclose(f);
+                return true;
+            }
+        }
+        fclose(f);
+    }
+    return false;
+}
+
+static void ensure_uuid_loaded() {
+    if (g_custom_uuid[0] == '\0') {
+        if (load_custom_uuid()) {
+            LOGD("Dynamically loaded custom UUID (len=36): %s", g_custom_uuid);
+        }
+    }
+}
+
+static bool is_uuid_v4_like(const char* str, int nBytes) {
+    if (!str) {
+        return false;
+    }
+    size_t len = (nBytes < 0) ? strlen(str) : (size_t)nBytes;
+    if (len != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (str[i] != '-') {
+                return false;
+            }
+        } else {
+            if (!isxdigit((unsigned char)str[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 static bool is_all_zero_or_ff(const uint8_t* b, size_t len) {
     bool all_zero = true;
@@ -87,7 +149,7 @@ static void log_candidate_aes_bytes(const char* src, const void* data, size_t le
 }
 
 static int my_EVP_DecryptInit_ex(EVP_CIPHER_CTX* ctx, const EVP_CIPHER* type, void* impl,
-                               const uint8_t* key, const uint8_t* iv) {
+                                 const uint8_t* key, const uint8_t* iv) {
     if (key != nullptr) {
         log_candidate_aes_bytes("EVP_DecryptInit_ex:16", key, 16);
         log_candidate_aes_bytes("EVP_DecryptInit_ex:32", key, 32);
@@ -116,11 +178,34 @@ static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, js
     if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
         log_candidate_aes_bytes("JNI_GetByteArrayRegion", buf, (size_t)len);
     }
+    // Intercept 36-byte plain UUID passed from Dart/Java before Cipher encryption
+    if (buf != nullptr && len == 36) {
+        ensure_uuid_loaded();
+        if (g_custom_uuid[0] != '\0' && is_uuid_v4_like((const char*)buf, 36)) {
+            if (memcmp(buf, g_custom_uuid, 36) != 0) {
+                memcpy(buf, g_custom_uuid, 36);
+                LOGI("[JNI_GetByteArrayRegion] Replaced 36-byte plain UUID before crypto");
+            }
+        }
+    }
 }
 
 static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) {
     if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
         log_candidate_aes_bytes("JNI_SetByteArrayRegion", buf, (size_t)len);
+    }
+    // Intercept 36-byte plain UUID written into Java byte[] (e.g., UTF-8 encode of new UUID)
+    if (buf != nullptr && len == 36) {
+        ensure_uuid_loaded();
+        if (g_custom_uuid[0] != '\0' && is_uuid_v4_like((const char*)buf, 36)) {
+            if (memcmp(buf, g_custom_uuid, 36) != 0) {
+                LOGI("[JNI_SetByteArrayRegion] Replaced 36-byte plain UUID with custom UUID");
+                if (orig_SetByteArrayRegion) {
+                    orig_SetByteArrayRegion(env, array, start, 36, (const jbyte*)g_custom_uuid);
+                    return;
+                }
+            }
+        }
     }
     if (orig_SetByteArrayRegion) {
         orig_SetByteArrayRegion(env, array, start, len, buf);
@@ -191,68 +276,6 @@ static void hook_jni_byte_array_fns() {
         g_jni_hooked = true;
     }
     xdl_close(art_handle);
-}
-
-static bool load_custom_uuid() {
-    const char* paths[] = {
-        "/data/user/0/top.niunaijun.blackbox/files/custom_device_uuid.txt",
-        "/data/data/top.niunaijun.blackbox/files/custom_device_uuid.txt",
-        "/sdcard/Download/BlackBoxShare/custom_device_uuid.txt",
-        "/storage/emulated/0/Download/BlackBoxShare/custom_device_uuid.txt"
-    };
-
-    for (size_t idx = 0; idx < sizeof(paths) / sizeof(paths[0]); idx++) {
-        FILE* f = fopen(paths[idx], "r");
-        if (!f) {
-            continue;
-        }
-        char buf[64] = {0};
-        if (fgets(buf, sizeof(buf), f)) {
-            size_t len = strlen(buf);
-            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
-                buf[--len] = '\0';
-            }
-            if (len == 36) {
-                memset(g_custom_uuid, 0, sizeof(g_custom_uuid));
-                memcpy(g_custom_uuid, buf, 36);
-                g_custom_uuid[36] = '\0';
-                fclose(f);
-                return true;
-            }
-        }
-        fclose(f);
-    }
-    return false;
-}
-
-static void ensure_uuid_loaded() {
-    if (g_custom_uuid[0] == '\0') {
-        if (load_custom_uuid()) {
-            LOGD("Dynamically loaded custom UUID (len=36): %s", g_custom_uuid);
-        }
-    }
-}
-
-static bool is_uuid_v4_like(const char* str, int nBytes) {
-    if (!str) {
-        return false;
-    }
-    size_t len = (nBytes < 0) ? strlen(str) : (size_t)nBytes;
-    if (len != 36) {
-        return false;
-    }
-    for (size_t i = 0; i < 36; i++) {
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (str[i] != '-') {
-                return false;
-            }
-        } else {
-            if (!isxdigit((unsigned char)str[i])) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 static const char* find_mem_case_insensitive(const char* haystack, size_t haystack_len, const char* needle) {
