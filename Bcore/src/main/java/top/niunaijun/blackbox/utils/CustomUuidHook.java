@@ -38,29 +38,21 @@ public class CustomUuidHook {
 
     public static String getSavedCustomUuid() {
         try {
-            File file = null;
-            if (sHostFilesDir != null) {
-                file = new File(sHostFilesDir, UUID_FILE_NAME);
-            }
-            if (file == null || !file.exists()) {
-                File fallback = new File("/data/user/0/top.niunaijun.blackbox/files", UUID_FILE_NAME);
-                if (fallback.exists()) {
-                    file = fallback;
-                }
-            }
-            if (file == null || !file.exists()) {
-                File fallback2 = new File("/data/data/top.niunaijun.blackbox/files", UUID_FILE_NAME);
-                if (fallback2.exists()) {
-                    file = fallback2;
-                }
-            }
-            if (file != null && file.exists() && file.canRead()) {
-                try (BufferedReader br = new BufferedReader(new FileReader(file))) {
-                    String line = br.readLine();
-                    if (line != null) {
-                        String trimmed = line.trim();
-                        if (!trimmed.isEmpty()) {
-                            return trimmed;
+            File[] candidates = new File[]{
+                    sHostFilesDir != null ? new File(sHostFilesDir, UUID_FILE_NAME) : null,
+                    new File("/data/user/0/top.niunaijun.blackbox/files", UUID_FILE_NAME),
+                    new File("/data/data/top.niunaijun.blackbox/files", UUID_FILE_NAME),
+                    new File("/storage/emulated/0/Download/BlackBoxShare", UUID_FILE_NAME)
+            };
+            for (File file : candidates) {
+                if (file != null && file.exists() && file.isFile() && file.canRead()) {
+                    try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+                        String line = br.readLine();
+                        if (line != null) {
+                            String trimmed = line.trim();
+                            if (trimmed.length() == 36) {
+                                return trimmed;
+                            }
                         }
                     }
                 }
