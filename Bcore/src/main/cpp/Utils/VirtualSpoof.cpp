@@ -256,7 +256,6 @@ static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
         }
     }
 
-    // यदि JSON या बॉडी में "teacher_code" है तो किसी भी स्टैंडअलोन UUID-v4 को भी बदलें
     if (find_mem_case_insensitive(data, len, "teacher_code") != nullptr && len >= 36) {
         for (size_t p = 0; p + 36 <= len; p++) {
             if (is_uuid_v4_like(data + p, 36)) {
@@ -302,6 +301,72 @@ static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, js
     if (orig_SetByteArrayRegion) {
         orig_SetByteArrayRegion(env, array, start, len, buf);
     }
+}
+
+static void hook_crypto_libs() {
+    if (g_crypto_hooked) {
+        return;
+    }
+    const char* crypto_libs[] = {"libcrypto.so", "libboringssl.so", "libssl.so", "libflutter.so"};
+    for (size_t i = 0; i < sizeof(crypto_libs) / sizeof(crypto_libs[0]); i++) {
+        void* handle = xdl_open(crypto_libs[i], XDL_DEFAULT);
+        if (!handle) {
+            continue;
+        }
+        if (!orig_EVP_DecryptInit_ex) {
+            void* sym = xdl_dsym(handle, "EVP_DecryptInit_ex", nullptr);
+            if (!sym) sym = xdl_sym(handle, "EVP_DecryptInit_ex", nullptr);
+            if (sym && DobbyHook(sym, (void*)my_EVP_DecryptInit_ex, (void**)&orig_EVP_DecryptInit_ex) == 0) {
+                LOGI("Hooked EVP_DecryptInit_ex in %s at %p", crypto_libs[i], sym);
+            }
+        }
+        if (!orig_AES_set_decrypt_key) {
+            void* sym = xdl_dsym(handle, "AES_set_decrypt_key", nullptr);
+            if (!sym) sym = xdl_sym(handle, "AES_set_decrypt_key", nullptr);
+            if (sym && DobbyHook(sym, (void*)my_AES_set_decrypt_key, (void**)&orig_AES_set_decrypt_key) == 0) {
+                LOGI("Hooked AES_set_decrypt_key in %s at %p", crypto_libs[i], sym);
+            }
+        }
+        if (!orig_AES_set_encrypt_key) {
+            void* sym = xdl_dsym(handle, "AES_set_encrypt_key", nullptr);
+            if (!sym) sym = xdl_sym(handle, "AES_set_encrypt_key", nullptr);
+            if (sym && DobbyHook(sym, (void*)my_AES_set_encrypt_key, (void**)&orig_AES_set_encrypt_key) == 0) {
+                LOGI("Hooked AES_set_encrypt_key in %s at %p", crypto_libs[i], sym);
+            }
+        }
+        xdl_close(handle);
+    }
+    if (orig_EVP_DecryptInit_ex || orig_AES_set_decrypt_key || orig_AES_set_encrypt_key) {
+        g_crypto_hooked = true;
+    }
+}
+
+static void hook_jni_byte_array_fns() {
+    if (g_jni_hooked) {
+        return;
+    }
+    void* art_handle = xdl_open("libart.so", XDL_DEFAULT);
+    if (!art_handle) {
+        return;
+    }
+    const JNINativeInterface* funcs = (const JNINativeInterface*)xdl_dsym(art_handle, "gJniNativeInterface", nullptr);
+    if (!funcs) {
+        funcs = (const JNINativeInterface*)xdl_sym(art_handle, "gJniNativeInterface", nullptr);
+    }
+    if (funcs != nullptr) {
+        if (funcs->GetByteArrayRegion != nullptr && !orig_GetByteArrayRegion) {
+            if (DobbyHook((void*)funcs->GetByteArrayRegion, (void*)my_GetByteArrayRegion, (void**)&orig_GetByteArrayRegion) == 0) {
+                LOGI("Hooked JNI GetByteArrayRegion at %p", funcs->GetByteArrayRegion);
+            }
+        }
+        if (funcs->SetByteArrayRegion != nullptr && !orig_SetByteArrayRegion) {
+            if (DobbyHook((void*)funcs->SetByteArrayRegion, (void*)my_SetByteArrayRegion, (void**)&orig_SetByteArrayRegion) == 0) {
+                LOGI("Hooked JNI SetByteArrayRegion at %p", funcs->SetByteArrayRegion);
+            }
+        }
+        g_jni_hooked = true;
+    }
+    xdl_close(art_handle);
 }
 
 static bool is_interesting_http_or_payload(const char* data, size_t len) {
