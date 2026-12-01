@@ -30,17 +30,20 @@ static __thread bool g_in_log = false;
 static __thread bool g_in_aes_log = false;
 static bool g_ssl_write_hooked = false;
 static bool g_ssl_write_ex_hooked = false;
+static bool g_bio_write_hooked = false;
 static bool g_ssl_logged_status = false;
 static bool g_crypto_hooked = false;
 static bool g_jni_hooked = false;
 
 typedef struct ssl_st SSL;
+typedef struct bio_st BIO;
 typedef struct evp_cipher_ctx_st EVP_CIPHER_CTX;
 typedef struct evp_cipher_st EVP_CIPHER;
 typedef struct aes_key_st AES_KEY;
 
 static int (*orig_ssl_write)(SSL* ssl, const void* buf, int num) = nullptr;
 static int (*orig_ssl_write_ex)(SSL* ssl, const void* buf, size_t num, size_t* written) = nullptr;
+static int (*orig_bio_write)(BIO* b, const void* buf, int len) = nullptr;
 static void* (*orig_dlopen)(const char* filename, int flags) = nullptr;
 static void* (*orig_android_dlopen_ext)(const char* filename, int flags, const void* extinfo) = nullptr;
 
@@ -179,107 +182,6 @@ static int my_AES_set_encrypt_key(const uint8_t* userKey, const int bits, AES_KE
     return orig_AES_set_encrypt_key ? orig_AES_set_encrypt_key(userKey, bits, key) : -1;
 }
 
-static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) {
-    if (orig_GetByteArrayRegion) {
-        orig_GetByteArrayRegion(env, array, start, len, buf);
-    }
-    if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
-        log_candidate_aes_bytes("JNI_GetByteArrayRegion", buf, (size_t)len);
-    }
-    if (buf != nullptr && len == 36) {
-        ensure_uuid_loaded();
-        if (g_custom_uuid[0] != '\0' && is_uuid_v4_like((const char*)buf, 36)) {
-            if (memcmp(buf, g_custom_uuid, 36) != 0) {
-                memcpy(buf, g_custom_uuid, 36);
-            }
-        }
-    }
-}
-
-static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) {
-    if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
-        log_candidate_aes_bytes("JNI_SetByteArrayRegion", buf, (size_t)len);
-    }
-    if (buf != nullptr && len == 36 && orig_SetByteArrayRegion) {
-        ensure_uuid_loaded();
-        if (g_custom_uuid[0] != '\0' && is_uuid_v4_like((const char*)buf, 36)) {
-            if (memcmp(buf, g_custom_uuid, 36) != 0) {
-                orig_SetByteArrayRegion(env, array, start, 36, (const jbyte*)g_custom_uuid);
-                return;
-            }
-        }
-    }
-    if (orig_SetByteArrayRegion) {
-        orig_SetByteArrayRegion(env, array, start, len, buf);
-    }
-}
-
-static void hook_crypto_libs() {
-    if (g_crypto_hooked) {
-        return;
-    }
-    const char* crypto_libs[] = {"libcrypto.so", "libboringssl.so", "libssl.so", "libflutter.so"};
-    for (size_t i = 0; i < sizeof(crypto_libs) / sizeof(crypto_libs[0]); i++) {
-        void* handle = xdl_open(crypto_libs[i], XDL_DEFAULT);
-        if (!handle) {
-            continue;
-        }
-        if (!orig_EVP_DecryptInit_ex) {
-            void* sym = xdl_dsym(handle, "EVP_DecryptInit_ex", nullptr);
-            if (!sym) sym = xdl_sym(handle, "EVP_DecryptInit_ex", nullptr);
-            if (sym && DobbyHook(sym, (void*)my_EVP_DecryptInit_ex, (void**)&orig_EVP_DecryptInit_ex) == 0) {
-                LOGI("Hooked EVP_DecryptInit_ex in %s at %p", crypto_libs[i], sym);
-            }
-        }
-        if (!orig_AES_set_decrypt_key) {
-            void* sym = xdl_dsym(handle, "AES_set_decrypt_key", nullptr);
-            if (!sym) sym = xdl_sym(handle, "AES_set_decrypt_key", nullptr);
-            if (sym && DobbyHook(sym, (void*)my_AES_set_decrypt_key, (void**)&orig_AES_set_decrypt_key) == 0) {
-                LOGI("Hooked AES_set_decrypt_key in %s at %p", crypto_libs[i], sym);
-            }
-        }
-        if (!orig_AES_set_encrypt_key) {
-            void* sym = xdl_dsym(handle, "AES_set_encrypt_key", nullptr);
-            if (!sym) sym = xdl_sym(handle, "AES_set_encrypt_key", nullptr);
-            if (sym && DobbyHook(sym, (void*)my_AES_set_encrypt_key, (void**)&orig_AES_set_encrypt_key) == 0) {
-                LOGI("Hooked AES_set_encrypt_key in %s at %p", crypto_libs[i], sym);
-            }
-        }
-        xdl_close(handle);
-    }
-    if (orig_EVP_DecryptInit_ex || orig_AES_set_decrypt_key || orig_AES_set_encrypt_key) {
-        g_crypto_hooked = true;
-    }
-}
-
-static void hook_jni_byte_array_fns() {
-    if (g_jni_hooked) {
-        return;
-    }
-    void* art_handle = xdl_open("libart.so", XDL_DEFAULT);
-    if (!art_handle) {
-        return;
-    }
-    const JNINativeInterface* funcs = (const JNINativeInterface*)xdl_dsym(art_handle, "gJniNativeInterface", nullptr);
-    if (!funcs) {
-        funcs = (const JNINativeInterface*)xdl_sym(art_handle, "gJniNativeInterface", nullptr);
-    }
-    if (funcs != nullptr) {
-        if (funcs->GetByteArrayRegion != nullptr && !orig_GetByteArrayRegion) {
-            if (DobbyHook((void*)funcs->GetByteArrayRegion, (void*)my_GetByteArrayRegion, (void**)&orig_GetByteArrayRegion) == 0) {
-                LOGI("Hooked JNI GetByteArrayRegion at %p", funcs->GetByteArrayRegion);
-            }
-        }
-        if (funcs->SetByteArrayRegion != nullptr && !orig_SetByteArrayRegion) {
-            if (DobbyHook((void*)funcs->SetByteArrayRegion, (void*)my_SetByteArrayRegion, (void**)&orig_SetByteArrayRegion) == 0) {
-                LOGI("Hooked JNI SetByteArrayRegion at %p", funcs->SetByteArrayRegion);
-            }
-        }
-        g_jni_hooked = true;
-    }
-    xdl_close(art_handle);
-}
-
 static const char* find_mem_case_insensitive(const char* haystack, size_t haystack_len, const char* needle) {
     size_t needle_len = strlen(needle);
     if (needle_len == 0 || haystack_len < needle_len) {
@@ -305,16 +207,13 @@ static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
     }
 
     char* data = (char*)buf;
+    bool replaced = false;
 
     if (len == 36 && is_uuid_v4_like(data, 36)) {
         if (memcmp(data, g_custom_uuid, 36) != 0) {
             memcpy(data, g_custom_uuid, 36);
             return true;
         }
-        return false;
-    }
-
-    if (len < 42) {
         return false;
     }
 
@@ -328,7 +227,6 @@ static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
         "uuid"
     };
 
-    bool replaced = false;
     for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
         const char* key = keys[k];
         size_t key_len = strlen(key);
@@ -357,7 +255,53 @@ static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
             remaining = len - (size_t)(cursor - data);
         }
     }
+
+    // यदि JSON या बॉडी में "teacher_code" है तो किसी भी स्टैंडअलोन UUID-v4 को भी बदलें
+    if (find_mem_case_insensitive(data, len, "teacher_code") != nullptr && len >= 36) {
+        for (size_t p = 0; p + 36 <= len; p++) {
+            if (is_uuid_v4_like(data + p, 36)) {
+                if (memcmp(data + p, g_custom_uuid, 36) != 0) {
+                    memcpy(data + p, g_custom_uuid, 36);
+                    replaced = true;
+                }
+            }
+        }
+    }
+
     return replaced;
+}
+
+static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) {
+    if (orig_GetByteArrayRegion) {
+        orig_GetByteArrayRegion(env, array, start, len, buf);
+    }
+    if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
+        log_candidate_aes_bytes("JNI_GetByteArrayRegion", buf, (size_t)len);
+    }
+    if (buf != nullptr && len > 0 && len <= 65536) {
+        replace_any_device_uuid_in_buffer(buf, (size_t)len);
+    }
+}
+
+static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) {
+    if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
+        log_candidate_aes_bytes("JNI_SetByteArrayRegion", buf, (size_t)len);
+    }
+    if (buf != nullptr && len > 0 && len <= 65536 && orig_SetByteArrayRegion) {
+        void* mut = malloc((size_t)len);
+        if (mut) {
+            memcpy(mut, buf, (size_t)len);
+            if (replace_any_device_uuid_in_buffer(mut, (size_t)len)) {
+                orig_SetByteArrayRegion(env, array, start, len, (const jbyte*)mut);
+                free(mut);
+                return;
+            }
+            free(mut);
+        }
+    }
+    if (orig_SetByteArrayRegion) {
+        orig_SetByteArrayRegion(env, array, start, len, buf);
+    }
 }
 
 static bool is_interesting_http_or_payload(const char* data, size_t len) {
@@ -461,6 +405,23 @@ int my_ssl_write_ex(SSL* ssl, const void* buf, size_t num, size_t* written) {
         }
     }
     return orig_ssl_write_ex ? orig_ssl_write_ex(ssl, buf, num, written) : 0;
+}
+
+int my_bio_write(BIO* b, const void* buf, int len) {
+    if (buf && len > 0 && len <= 65536 && orig_bio_write) {
+        size_t ulen = (size_t)len;
+        void* mut = malloc(ulen + 1);
+        if (mut) {
+            memcpy(mut, buf, ulen);
+            ((char*)mut)[ulen] = '\0';
+            bool replaced = replace_any_device_uuid_in_buffer(mut, ulen);
+            dump_payload_chunks(mut, ulen, "BIO_write", replaced);
+            int ret = orig_bio_write(b, mut, len);
+            free(mut);
+            return ret;
+        }
+    }
+    return orig_bio_write ? orig_bio_write(b, buf, len) : -1;
 }
 
 #if defined(__aarch64__)
@@ -667,6 +628,19 @@ static void hook_ssl_write_in_lib(const char* libname) {
         }
     }
 
+    if (!g_bio_write_hooked) {
+        void* sym_bio = xdl_dsym(handle, "BIO_write", nullptr);
+        if (!sym_bio) {
+            sym_bio = xdl_sym(handle, "BIO_write", nullptr);
+        }
+        if (sym_bio) {
+            if (DobbyHook(sym_bio, (void*)my_bio_write, (void**)&orig_bio_write) == 0) {
+                g_bio_write_hooked = true;
+                LOGI("SSL_write debug: Hooked BIO_write in %s at %p", libname, sym_bio);
+            }
+        }
+    }
+
     xdl_close(handle);
 }
 
@@ -675,14 +649,9 @@ static void try_hook_flutter_ssl() {
         xdl_iterate_phdr(phdr_scan_callback, nullptr, XDL_DEFAULT);
     }
 
-    if (!g_ssl_write_hooked) {
-        const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so", "libssl.so"};
-        for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-            hook_ssl_write_in_lib(candidates[i]);
-            if (g_ssl_write_hooked) {
-                break;
-            }
-        }
+    const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so", "libssl.so"};
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        hook_ssl_write_in_lib(candidates[i]);
     }
 
     if (!g_ssl_write_hooked && !g_ssl_logged_status) {
