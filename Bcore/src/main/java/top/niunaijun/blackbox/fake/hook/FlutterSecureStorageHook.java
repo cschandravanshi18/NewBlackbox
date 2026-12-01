@@ -97,7 +97,7 @@ public class FlutterSecureStorageHook {
     public static byte[] replaceUuidBytesIfNeeded(byte[] input) {
         AesKeyCaptureHook.captureCandidateBytes("replaceUuidBytesIfNeeded", input);
         VirtualKeyStoreHook.onBytesProcessed("replaceUuidBytesIfNeeded", input);
-        if (!isTargetPackage() || input == null || input.length != 36) {
+        if (!isTargetPackage() || input == null || input.length < 36) {
             return input;
         }
         String customUuid = getCustomUuid();
@@ -105,13 +105,17 @@ public class FlutterSecureStorageHook {
             return input;
         }
         try {
-            String str = new String(input, StandardCharsets.UTF_8);
-            if (UUID_V4_PATTERN.matcher(str).matches() && !str.equalsIgnoreCase(customUuid)) {
-                Slog.d(TAG, "Replaced 36-byte UUID payload in crypto/storage layer");
-                byte[] out = customUuid.getBytes(StandardCharsets.UTF_8);
-                VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_36b", out);
-                return out;
+            if (input.length == 36) {
+                String str = new String(input, StandardCharsets.UTF_8);
+                if (UUID_V4_PATTERN.matcher(str).matches() && !str.equalsIgnoreCase(customUuid)) {
+                    Slog.d(TAG, "Replaced 36-byte UUID payload in crypto/storage layer");
+                    byte[] out = customUuid.getBytes(StandardCharsets.UTF_8);
+                    VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_36b", out);
+                    return out;
+                }
+                return input;
             }
+            return replaceUuidInDecryptedBytes(input);
         } catch (Throwable ignored) {
         }
         return input;
@@ -122,9 +126,6 @@ public class FlutterSecureStorageHook {
         VirtualKeyStoreHook.onBytesProcessed("replaceUuidInDecryptedBytes", decrypted);
         if (!isTargetPackage() || decrypted == null || decrypted.length < 36) {
             return decrypted;
-        }
-        if (decrypted.length == 36) {
-            return replaceUuidBytesIfNeeded(decrypted);
         }
         String customUuid = getCustomUuid();
         if (customUuid == null || customUuid.length() != 36) {
