@@ -489,169 +489,45 @@ int my_bio_write(BIO* b, const void* buf, int len) {
     return orig_bio_write ? orig_bio_write(b, buf, len) : -1;
 }
 
-#if defined(__aarch64__)
-static uint64_t decode_adrp_addr(uint64_t pc, uint32_t insn) {
-    uint64_t immhi = (insn >> 5) & 0x7FFFFULL;
-    uint64_t immlo = (insn >> 29) & 0x3ULL;
-    int64_t imm = (int64_t)((immhi << 2) | immlo);
-    if (imm & (1LL << 20)) {
-        imm |= ~((1LL << 21) - 1);
+static bool is_offset_in_exec_segment(struct dl_phdr_info* info, uintptr_t offset) {
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X)) {
+            if (offset >= ph->p_vaddr && offset + 16 <= ph->p_vaddr + ph->p_memsz) {
+                return true;
+            }
+        }
     }
-    return (pc & ~0xFFFULL) + (imm << 12);
+    return false;
 }
-
-static uintptr_t find_function_start_arm64(const uint8_t* exec_start, size_t exec_len, uintptr_t hit_addr) {
-    uintptr_t start_limit = (uintptr_t)exec_start;
-    uintptr_t end_limit = start_limit + exec_len;
-    if (hit_addr < start_limit || hit_addr >= end_limit) {
-        return 0;
-    }
-    uintptr_t min_scan = (hit_addr > start_limit + 0x600) ? (hit_addr - 0x600) : start_limit;
-    for (uintptr_t addr = hit_addr & ~3ULL; addr >= min_scan; addr -= 4) {
-        uint32_t insn = *(const uint32_t*)addr;
-        if ((insn & 0xFFC07FFF) == 0xA9807BFD || (insn & 0xFFC07FFF) == 0xA9007BFD) {
-            if (addr >= start_limit + 4) {
-                uint32_t prev = *(const uint32_t*)(addr - 4);
-                if ((prev & 0xFF8003FF) == 0xD10003FF) {
-                    if (addr >= start_limit + 8 && *(const uint32_t*)(addr - 8) == 0xD503237F) {
-                        return addr - 8;
-                    }
-                    return addr - 4;
-                }
-                if (prev == 0xD503237F) {
-                    return addr - 4;
-                }
-            }
-            return addr;
-        }
-    }
-    return 0;
-}
-
-static uintptr_t scan_exec_for_string_ref_arm64(const uint8_t* rx_start, size_t rx_len, uintptr_t str_va) {
-    for (size_t c = 0; c + 8 <= rx_len; c += 4) {
-        uintptr_t pc = (uintptr_t)(rx_start + c);
-        uint32_t insn1 = *(const uint32_t*)pc;
-        if ((insn1 & 0x9F000000) == 0x90000000) {
-            uint32_t rd = insn1 & 0x1F;
-            uint64_t page = decode_adrp_addr((uint64_t)pc, insn1);
-
-            for (size_t look = 4; look <= 32 && c + look + 4 <= rx_len; look += 4) {
-                uint32_t insn2 = *(const uint32_t*)(pc + look);
-                uint32_t rn = (insn2 >> 5) & 0x1F;
-                if (rn != rd) {
-                    continue;
-                }
-                if ((insn2 & 0xFFC00000) == 0x91000000) {
-                    uint64_t imm12 = (insn2 >> 10) & 0xFFFULL;
-                    if (insn2 & (1ULL << 22)) {
-                        imm12 <<= 12;
-                    }
-                    if ((uintptr_t)(page + imm12) == str_va) {
-                        uintptr_t fn_start = find_function_start_arm64(rx_start, rx_len, pc);
-                        if (fn_start != 0) {
-                            return fn_start;
-                        }
-                    }
-                }
-                if ((insn2 & 0xFFC00000) == 0xF9400000) {
-                    uint64_t imm12 = ((insn2 >> 10) & 0xFFFULL) * 8ULL;
-                    uintptr_t slot_va = (uintptr_t)(page + imm12);
-                    if (slot_va >= (uintptr_t)rx_start - 0x800000 && slot_va <= (uintptr_t)rx_start + rx_len + 0x800000) {
-                        const uintptr_t* ptr_slot = (const uintptr_t*)slot_va;
-                        if (*ptr_slot == str_va) {
-                            uintptr_t fn_start = find_function_start_arm64(rx_start, rx_len, pc);
-                            if (fn_start != 0) {
-                                return fn_start;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-static uintptr_t find_ssl_write_via_rodata_arm64(struct dl_phdr_info* info) {
-    const char* needles[] = {"ssl_lib.cc", "SSL_write", "bad write retry"};
-
-    for (int x = 0; x < info->dlpi_phnum; x++) {
-        const ElfW(Phdr)* ph_x = &info->dlpi_phdr[x];
-        if (ph_x->p_type != PT_LOAD || !(ph_x->p_flags & PF_X)) {
-            continue;
-        }
-        const uint8_t* rx_start = (const uint8_t*)(info->dlpi_addr + ph_x->p_vaddr);
-        size_t rx_len = ph_x->p_memsz;
-        if (rx_len < 64) {
-            continue;
-        }
-
-        for (int r_seg = 0; r_seg < info->dlpi_phnum; r_seg++) {
-            const ElfW(Phdr)* ph_r = &info->dlpi_phdr[r_seg];
-            if (ph_r->p_type != PT_LOAD || (ph_r->p_flags & PF_X) || !(ph_r->p_flags & PF_R)) {
-                continue;
-            }
-            const uint8_t* ro_start = (const uint8_t*)(info->dlpi_addr + ph_r->p_vaddr);
-            size_t ro_len = ph_r->p_memsz;
-            if (ro_len < 16) {
-                continue;
-            }
-
-            for (size_t n = 0; n < sizeof(needles) / sizeof(needles[0]); n++) {
-                const char* target_str = needles[n];
-                size_t tlen = strlen(target_str);
-                for (size_t r = 0; r + tlen < ro_len; r++) {
-                    if (memcmp(ro_start + r, target_str, tlen) == 0) {
-                        size_t str_begin = r;
-                        while (str_begin > 0 && ro_start[str_begin - 1] >= 0x20 && ro_start[str_begin - 1] <= 0x7E) {
-                            str_begin--;
-                        }
-                        uintptr_t str_va = (uintptr_t)(ro_start + str_begin);
-                        uintptr_t fn = scan_exec_for_string_ref_arm64(rx_start, rx_len, str_va);
-                        if (fn != 0) {
-                            LOGI("SSL_write debug: Matched '%s' (%s) -> fn %p",
-                                 target_str, (const char*)str_va, (void*)fn);
-                            return fn;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return 0;
-}
-#endif
 
 static int phdr_scan_callback(struct dl_phdr_info* info, size_t size, void* data) {
-    if (g_ssl_write_hooked || !info || !info->dlpi_name) {
+    if (!info || !info->dlpi_name) {
         return 0;
     }
-    if (strstr(info->dlpi_name, "libflutter.so") == nullptr &&
-        strstr(info->dlpi_name, "libcronet.so") == nullptr) {
+    if (strstr(info->dlpi_name, "libflutter.so") == nullptr) {
         return 0;
     }
 
 #if defined(__aarch64__)
-    if (strstr(info->dlpi_name, "libflutter.so") != nullptr) {
-        const uintptr_t flutter_offsets[] = { 0x84d18cULL, 0x853110ULL };
-        for (size_t i = 0; i < sizeof(flutter_offsets) / sizeof(flutter_offsets[0]); i++) {
-            void* target = (void*)(info->dlpi_addr + flutter_offsets[i]);
-            if (DobbyHook(target, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
-                g_ssl_write_hooked = true;
-                LOGI("SSL_write debug: Hooked libflutter.so at offset 0x%lx (va=%p)",
-                     (unsigned long)flutter_offsets[i], target);
-                return 1;
-            }
+    const uintptr_t flutter_offsets[] = { 0x853108ULL };
+    for (size_t i = 0; i < sizeof(flutter_offsets) / sizeof(flutter_offsets[0]); i++) {
+        uintptr_t off = flutter_offsets[i];
+        if (!is_offset_in_exec_segment(info, off)) {
+            LOGW("SSL_write debug: Offset 0x%lx not in exec segment of %s",
+                 (unsigned long)off, info->dlpi_name);
+            continue;
         }
-    }
-
-    uintptr_t fn = find_ssl_write_via_rodata_arm64(info);
-    if (fn != 0) {
-        if (DobbyHook((void*)fn, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
+        void* target = (void*)(info->dlpi_addr + off);
+        int rc = DobbyHook(target, (void*)my_ssl_write, (void**)&orig_ssl_write);
+        if (rc == 0) {
             g_ssl_write_hooked = true;
-            LOGI("SSL_write debug: Hooked stripped SSL_write in %s at %p", info->dlpi_name, (void*)fn);
+            LOGI("SSL_write debug: Hooked libflutter.so SSL_write at offset 0x%lx (va=%p)",
+                 (unsigned long)off, target);
             return 1;
+        } else {
+            LOGW("SSL_write debug: DobbyHook failed at 0x%lx (va=%p) rc=%d",
+                 (unsigned long)off, target, rc);
         }
     }
 #endif
@@ -710,18 +586,16 @@ static void hook_ssl_write_in_lib(const char* libname) {
 }
 
 static void try_hook_flutter_ssl() {
-    if (!g_ssl_write_hooked) {
-        xdl_iterate_phdr(phdr_scan_callback, nullptr, XDL_DEFAULT);
-    }
+    xdl_iterate_phdr(phdr_scan_callback, nullptr, XDL_DEFAULT);
 
-    const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so", "libssl.so"};
+    const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so"};
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         hook_ssl_write_in_lib(candidates[i]);
     }
 
     if (!g_ssl_write_hooked && !g_ssl_logged_status) {
         g_ssl_logged_status = true;
-        LOGW("SSL_write debug: SSL_write not found in libflutter.so");
+        LOGW("SSL_write debug: SSL_write not yet hooked in libflutter.so");
     }
 }
 
@@ -892,7 +766,7 @@ void install_hooks() {
     try_hook_flutter_ssl();
     hook_crypto_libs();
     hook_jni_byte_array_fns();
-    LOGD("36-byte UUID & combined native/crypto hooks initialized cleanly");
+    LOGD("36-byte UUID & libflutter 0x853108 SSL_write hooks initialized cleanly");
 }
 
 __attribute__((constructor)) void init_virtual_spoof() {
