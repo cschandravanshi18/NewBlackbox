@@ -13,7 +13,7 @@ import top.niunaijun.blackbox.utils.Slog;
 
 public class DeviceIdProxy extends ClassInvocationStub {
     public static final String TAG = "DeviceIdProxy";
-    private static final String DEFAULT_DEVICE_UUID = "43a1c5b4-1301-4a28-826c-5822d5328b38";
+    private static final String DEFAULT_DEVICE_UUID = FlutterSecureStorageHook.DEFAULT_FALLBACK_UUID;
 
     public DeviceIdProxy() {
         super();
