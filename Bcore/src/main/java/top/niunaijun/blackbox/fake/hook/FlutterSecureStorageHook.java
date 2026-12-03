@@ -1,23 +1,35 @@
 package top.niunaijun.blackbox.fake.hook;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.util.ArrayMap;
 import android.util.Base64;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.utils.AesKeyCaptureHook;
 import top.niunaijun.blackbox.utils.Slog;
 
 public class FlutterSecureStorageHook {
     public static final String TAG = "FlutterSecureHook";
     public static final String TARGET_PKG = "com.vsk_teacher_attendance";
+    public static final String DEFAULT_FALLBACK_UUID = "43a1c5b4-1301-4a28-826c-5822d5328b38";
+
     private static final Pattern UUID_V4_PATTERN = Pattern.compile(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     );
@@ -27,16 +39,14 @@ public class FlutterSecureStorageHook {
 
     private static volatile String cachedUuid = null;
     private static volatile long lastLoadTime = 0;
+    private static volatile boolean loggedMissingUuid = false;
 
     public static boolean isTargetPackage() {
         String pkg = BActivityThread.getAppPackageName();
-        return pkg != null && TARGET_PKG.equals(pkg);
+        return pkg == null || TARGET_PKG.equals(pkg);
     }
 
     public static String getCustomUuid() {
-        if (!isTargetPackage()) {
-            return null;
-        }
         long now = System.currentTimeMillis();
         if (cachedUuid != null && (now - lastLoadTime) < 2000) {
             return cachedUuid;
@@ -56,6 +66,7 @@ public class FlutterSecureStorageHook {
                         line = line.trim();
                         if (line.length() == 36 && UUID_V4_PATTERN.matcher(line).matches()) {
                             cachedUuid = line;
+                            loggedMissingUuid = false;
                             byte[] rawUuid = line.getBytes(StandardCharsets.UTF_8);
                             VirtualKeyStoreHook.recordAndPersistValue(
                                     "custom_device_uuid",
@@ -70,10 +81,34 @@ public class FlutterSecureStorageHook {
                 }
             }
         }
+        if (!loggedMissingUuid) {
+            loggedMissingUuid = true;
+            Slog.w(TAG, "custom_device_uuid.txt not found or not valid 36-char UUID");
+        }
         return null;
     }
 
+    public static String decryptAes128Base64(String base64Payload, byte[] aes128Key) {
+        if (base64Payload == null || base64Payload.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            byte[] key = aes128Key;
+            if (key == null || key.length != VirtualKeyStoreHook.AES_128_BYTES) {
+                key = VirtualKeyStoreHook.getOrCreateVirtualAesKey("vsk_aes_128", VirtualKeyStoreHook.AES_128_BITS).getEncoded();
+            }
+            byte[] raw = Base64.decode(base64Payload.trim(), Base64.DEFAULT);
+            byte[] plain = VirtualKeyStoreHook.decryptAes128CbcWithIv(raw, key);
+            return new String(plain, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            Slog.w(TAG, "decryptAes128Base64 failed: " + t.getMessage());
+            return null;
+        }
+    }
+
     public static byte[] replaceUuidBytesIfNeeded(byte[] input) {
+        AesKeyCaptureHook.captureCandidateBytes("replaceUuidBytesIfNeeded", input);
+        VirtualKeyStoreHook.onBytesProcessed("replaceUuidBytesIfNeeded", input);
         if (!isTargetPackage() || input == null || input.length != 36) {
             return input;
         }
@@ -84,7 +119,10 @@ public class FlutterSecureStorageHook {
         try {
             String str = new String(input, StandardCharsets.UTF_8);
             if (UUID_V4_PATTERN.matcher(str).matches() && !str.equalsIgnoreCase(customUuid)) {
-                return customUuid.getBytes(StandardCharsets.UTF_8);
+                Slog.d(TAG, "Replaced 36-byte UUID payload in crypto/storage layer");
+                byte[] out = customUuid.getBytes(StandardCharsets.UTF_8);
+                VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_36b", out);
+                return out;
             }
         } catch (Throwable ignored) {
         }
@@ -92,6 +130,8 @@ public class FlutterSecureStorageHook {
     }
 
     public static byte[] replaceUuidInDecryptedBytes(byte[] decrypted) {
+        AesKeyCaptureHook.captureCandidateBytes("replaceUuidInDecryptedBytes", decrypted);
+        VirtualKeyStoreHook.onBytesProcessed("replaceUuidInDecryptedBytes", decrypted);
         if (!isTargetPackage() || decrypted == null || decrypted.length < 36) {
             return decrypted;
         }
@@ -109,6 +149,8 @@ public class FlutterSecureStorageHook {
                 String replaced = matcher.replaceAll(customUuid);
                 byte[] out = replaced.getBytes(StandardCharsets.UTF_8);
                 if (out.length == decrypted.length) {
+                    Slog.d(TAG, "Replaced UUID in decrypted buffer (len=" + decrypted.length + ")");
+                    VirtualKeyStoreHook.onBytesProcessed("uuid_replaced_buf", out);
                     return out;
                 }
             }
@@ -124,19 +166,76 @@ public class FlutterSecureStorageHook {
         String customUuid = getCustomUuid();
         if (customUuid != null) {
             try {
-                return UUID.fromString(customUuid);
+                UUID u = UUID.fromString(customUuid);
+                VirtualKeyStoreHook.recordAndPersistValue("interceptRandomUuid", "", "", "uuid=" + u);
+                return u;
             } catch (Throwable ignored) {
             }
         }
         return original;
     }
 
-    // अन्य ऐप्स को ClassCastException ($Proxy cannot be cast to SharedPreferencesImpl) से बचाने के लिए सीधा base लौटाएं
     public static SharedPreferences wrapSharedPreferences(final SharedPreferences base) {
+        if (base == null) {
+            return null;
+        }
+        // Avoid wrapping SharedPreferencesImpl when caller expects concrete SharedPreferencesImpl
+        if (!SharedPreferences.class.equals(base.getClass()) && Proxy.isProxyClass(base.getClass())) {
+            return base;
+        }
+        if (Proxy.isProxyClass(base.getClass())) {
+            return base;
+        }
         return base;
     }
 
+    @SuppressWarnings("unchecked")
     public static void hookContextSharedPrefs(Context context) {
-        // Android 16 ContextImpl.SharedPrefsCache में Proxy इंजेक्शन बंद रखा गया है ताकि सभी ऐप्स स्थिर चलें
+        if (context == null) {
+            return;
+        }
+        try {
+            int deep = 0;
+            Context base = context;
+            while (base instanceof ContextWrapper && deep < 10) {
+                Context next = ((ContextWrapper) base).getBaseContext();
+                if (next == null || next == base) {
+                    break;
+                }
+                base = next;
+                deep++;
+            }
+
+            Class<?> contextImplClass = Class.forName("android.app.ContextImpl");
+            Field staticCacheField = null;
+            for (Field f : contextImplClass.getDeclaredFields()) {
+                if (f.getName().contains("SharedPrefsCache")) {
+                    staticCacheField = f;
+                    break;
+                }
+            }
+            if (staticCacheField != null) {
+                staticCacheField.setAccessible(true);
+                Object targetObj = Modifier.isStatic(staticCacheField.getModifiers()) ? null : base;
+                Object cacheObj = staticCacheField.get(targetObj);
+                if (cacheObj instanceof Map) {
+                    Map<Object, Object> outerMap = (Map<Object, Object>) cacheObj;
+                    for (Map.Entry<Object, Object> entry : outerMap.entrySet()) {
+                        if (entry.getValue() instanceof ArrayMap) {
+                            ArrayMap<File, SharedPreferences> inner = (ArrayMap<File, SharedPreferences>) entry.getValue();
+                            for (int i = 0; i < inner.size(); i++) {
+                                SharedPreferences sp = inner.valueAt(i);
+                                if (sp != null && Proxy.isProxyClass(sp.getClass())) {
+                                    inner.removeAt(i);
+                                    i--;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Slog.d(TAG, "hookContextSharedPrefs note: " + t.getMessage());
+        }
     }
 }
