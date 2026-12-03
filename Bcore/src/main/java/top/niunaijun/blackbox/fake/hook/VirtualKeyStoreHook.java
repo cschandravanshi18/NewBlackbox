@@ -230,6 +230,14 @@ public final class VirtualKeyStoreHook {
         return cipher.doFinal(cipherBytes);
     }
 
+    public static String decryptAesBase64(String base64Payload) {
+        return FlutterSecureStorageHook.decryptAes128Base64(base64Payload, null);
+    }
+
+    public static String decryptAesBase64(String base64Payload, byte[] aesKey) {
+        return FlutterSecureStorageHook.decryptAes128Base64(base64Payload, aesKey);
+    }
+
     public static synchronized void recordAndPersistValue(String aliasOrKey, String hexVal, String b64Val, String note) {
         String safeKey = (aliasOrKey == null || aliasOrKey.trim().isEmpty()) ? "unknown_key" : aliasOrKey.trim();
         String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
@@ -327,16 +335,19 @@ public final class VirtualKeyStoreHook {
     }
 
     public static String getKeySummaryForUi() {
-        return getKeySummaryForUi(BlackBoxCore.getContext(), null);
+        return getKeySummaryForUi((Context) null);
+    }
+
+    public static String getKeySummaryForUi(Object ignoredArg) {
+        if (ignoredArg instanceof Context) {
+            return getKeySummaryForUi((Context) ignoredArg);
+        }
+        return getKeySummaryForUi((Context) null);
     }
 
     public static String getKeySummaryForUi(Context context) {
-        return getKeySummaryForUi(context != null ? context : BlackBoxCore.getContext(), null);
-    }
-
-    public static String getKeySummaryForUi(Context context, String extraInfo) {
-        Context effectiveCtx = context != null ? context : BlackBoxCore.getContext();
-        install(effectiveCtx);
+        Context ctx = context != null ? context : BlackBoxCore.getContext();
+        install(ctx);
         SecretKey aesKey = getOrCreateVirtualAesKey("vsk_aes_128", AES_128_BITS);
         byte[] aesBytes = aesKey != null && aesKey.getEncoded() != null
                 ? aesKey.getEncoded()
@@ -352,55 +363,14 @@ public final class VirtualKeyStoreHook {
                 ? Base64.encodeToString(kp.getPrivate().getEncoded(), Base64.NO_WRAP)
                 : "";
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("Target Package: ").append(TARGET_PKG).append("\n");
-        sb.append("Store Dir: ").append(getVirtualKeyStoreDir(effectiveCtx).getAbsolutePath()).append("\n");
-        if (extraInfo != null && !extraInfo.trim().isEmpty()) {
-            sb.append("Info: ").append(extraInfo.trim()).append("\n");
-        }
-        sb.append("\n=== Active AES-128 Key (CBC/PKCS5Padding, IV=16B) ===\n");
-        sb.append("Hex (32 chars): ").append(aesHex).append("\n");
-        sb.append("Base64: ").append(aesB64).append("\n\n");
-        sb.append("=== Custom RSA-2048 Key (e=65537, RSA/ECB/PKCS1Padding) ===\n");
-        sb.append("Public (X.509 Base64):\n").append(pubB64).append("\n\n");
-        sb.append("Private (PKCS#8 DER Base64):\n").append(privPkcs8B64);
-        return sb.toString();
-    }
-
-    public static String decryptAesBase64(String base64Payload) {
-        return decryptAesBase64(base64Payload, (byte[]) null);
-    }
-
-    public static String decryptAesBase64(String base64Payload, byte[] aesKey) {
-        if (base64Payload == null || base64Payload.trim().isEmpty()) {
-            return null;
-        }
-        try {
-            byte[] key = aesKey;
-            if (key == null || key.length != AES_128_BYTES) {
-                key = getOrCreateVirtualAesKey("vsk_aes_128", AES_128_BITS).getEncoded();
-            }
-            byte[] raw = Base64.decode(base64Payload.trim(), Base64.DEFAULT);
-            byte[] plain = decryptAes128CbcWithIv(raw, key);
-            return new String(plain, StandardCharsets.UTF_8);
-        } catch (Throwable t) {
-            Slog.w(TAG, "decryptAesBase64 failed: " + t.getMessage());
-            return null;
-        }
-    }
-
-    public static String decryptAesBase64(String base64Payload, String hexOrB64Key) {
-        byte[] keyBytes = null;
-        if (hexOrB64Key != null && !hexOrB64Key.trim().isEmpty()) {
-            keyBytes = hexToBytes(hexOrB64Key.trim());
-            if (keyBytes == null) {
-                try {
-                    keyBytes = Base64.decode(hexOrB64Key.trim(), Base64.DEFAULT);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        return decryptAesBase64(base64Payload, keyBytes);
+        return "Target Package: " + TARGET_PKG + "\n"
+                + "Store Dir: " + getVirtualKeyStoreDir(ctx).getAbsolutePath() + "\n\n"
+                + "=== Active AES-128 Key (CBC/PKCS5Padding, IV=16B) ===\n"
+                + "Hex (32 chars): " + aesHex + "\n"
+                + "Base64: " + aesB64 + "\n\n"
+                + "=== Custom RSA-2048 Key (e=65537, RSA/ECB/PKCS1Padding) ===\n"
+                + "Public (X.509 Base64):\n" + pubB64 + "\n\n"
+                + "Private (PKCS#8 DER Base64):\n" + privPkcs8B64;
     }
 
     public static void onKeyProvided(String source, String alias, Key key) {
