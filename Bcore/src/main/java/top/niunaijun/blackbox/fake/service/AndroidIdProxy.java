@@ -1,8 +1,11 @@
 package top.niunaijun.blackbox.fake.service;
 
 import java.lang.reflect.Method;
+import java.util.UUID;
 
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
+import top.niunaijun.blackbox.fake.hook.FlutterSecureStorageHook;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.CustomUuidHook;
@@ -29,14 +32,30 @@ public class AndroidIdProxy extends ClassInvocationStub {
         return false;
     }
 
+    private static boolean isVskTarget() {
+        String pkg = BActivityThread.getAppPackageName();
+        return pkg != null && FlutterSecureStorageHook.TARGET_PKG.equals(pkg);
+    }
+
+    private static String generateMockAndroidId() {
+        return Long.toHexString(UUID.randomUUID().getMostSignificantBits())
+                + Long.toHexString(UUID.randomUUID().getLeastSignificantBits());
+    }
+
+    private static long generateMockAndroidIdLong() {
+        return UUID.randomUUID().getMostSignificantBits();
+    }
+
     private static String getEffectiveAndroidId() {
-        String customUuid = CustomUuidHook.getSavedCustomUuid();
-        if (customUuid != null && !customUuid.isEmpty()) {
-            String hexOnly = customUuid.replace("-", "").trim();
-            if (hexOnly.length() >= 16) {
-                return hexOnly.substring(0, 16).toLowerCase();
+        if (isVskTarget()) {
+            String customUuid = CustomUuidHook.getSavedCustomUuid();
+            if (customUuid != null && !customUuid.isEmpty()) {
+                String hexOnly = customUuid.replace("-", "").trim();
+                if (hexOnly.length() >= 16) {
+                    return hexOnly.substring(0, 16).toLowerCase();
+                }
+                return customUuid;
             }
-            return customUuid;
         }
         return generateMockAndroidId();
     }
@@ -55,10 +74,11 @@ public class AndroidIdProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
-                Slog.d(TAG, "AndroidId: Handling getAndroidId call");
-                String customUuid = CustomUuidHook.getSavedCustomUuid();
-                if (customUuid != null && !customUuid.isEmpty()) {
-                    return getEffectiveAndroidId();
+                if (isVskTarget()) {
+                    String customUuid = CustomUuidHook.getSavedCustomUuid();
+                    if (customUuid != null && !customUuid.isEmpty()) {
+                        return getEffectiveAndroidId();
+                    }
                 }
                 Object result = (who != null) ? method.invoke(who, args) : null;
                 if (result == null || "0".equals(result.toString()) || "".equals(result.toString())) {
@@ -77,7 +97,7 @@ public class AndroidIdProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
-                if (args != null && args.length > 0 && args[0] instanceof String) {
+                if (isVskTarget() && args != null && args.length > 0 && args[0] instanceof String) {
                     String key = (String) args[0];
                     if (isIdKey(key)) {
                         String customUuid = CustomUuidHook.getSavedCustomUuid();
@@ -126,7 +146,7 @@ public class AndroidIdProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
-                if (args != null && args.length > 0 && args[0] instanceof String) {
+                if (isVskTarget() && args != null && args.length > 0 && args[0] instanceof String) {
                     String key = (String) args[0];
                     if (isIdKey(key)) {
                         String customUuid = CustomUuidHook.getSavedCustomUuid();
@@ -155,7 +175,7 @@ public class AndroidIdProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
-                if (args != null && args.length > 0 && args[0] instanceof String) {
+                if (isVskTarget() && args != null && args.length > 0 && args[0] instanceof String) {
                     String key = (String) args[0];
                     if (isIdKey(key)) {
                         String customUuid = CustomUuidHook.getSavedCustomUuid();
@@ -177,21 +197,5 @@ public class AndroidIdProxy extends ClassInvocationStub {
                 return (who != null) ? method.invoke(who, args) : getEffectiveAndroidId();
             }
         }
-    }
-
-    private static String generateMockAndroidId() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 16; i++) {
-            sb.append(Integer.toHexString((int) (Math.random() * 16)));
-        }
-        String mockId = sb.toString().toLowerCase();
-        Slog.d(TAG, "AndroidId: Generated mock Android ID: " + mockId);
-        return mockId;
-    }
-
-    private static Long generateMockAndroidIdLong() {
-        long mockId = (long) (Math.random() * Long.MAX_VALUE);
-        Slog.d(TAG, "AndroidId: Generated mock Android ID long: " + mockId);
-        return mockId;
     }
 }
