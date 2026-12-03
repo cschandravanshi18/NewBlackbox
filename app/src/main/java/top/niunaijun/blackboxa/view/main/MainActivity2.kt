@@ -419,4 +419,3 @@ class MainActivity : LoadingActivity() {
         }
     }
 }
-```[cite: 13.2]
