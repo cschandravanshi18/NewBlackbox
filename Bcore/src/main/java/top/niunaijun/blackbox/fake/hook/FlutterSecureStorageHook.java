@@ -86,11 +86,11 @@ public class FlutterSecureStorageHook {
     }
 
     public static String getKeySummaryForUi() {
-        return VirtualKeyStoreHook.getKeySummaryForUi();
+        return VirtualKeyStoreHook.getKeySummaryForUi((Context) null, null);
     }
 
     public static String getKeySummaryForUi(Context context) {
-        return VirtualKeyStoreHook.getKeySummaryForUi(context);
+        return VirtualKeyStoreHook.getKeySummaryForUi(context, null);
     }
 
     public static String getKeySummaryForUi(Context context, String extraInfo) {
@@ -98,7 +98,7 @@ public class FlutterSecureStorageHook {
     }
 
     public static String decryptAesBase64(String base64Payload) {
-        return VirtualKeyStoreHook.decryptAesBase64(base64Payload);
+        return VirtualKeyStoreHook.decryptAesBase64(base64Payload, (byte[]) null);
     }
 
     public static String decryptAesBase64(String base64Payload, byte[] aesKey) {
