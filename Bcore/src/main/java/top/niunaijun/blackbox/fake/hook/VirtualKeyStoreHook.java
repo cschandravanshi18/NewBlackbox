@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyFactory;
@@ -19,9 +20,9 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.RSAKeyGenParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.text.SimpleDateFormat;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
@@ -40,26 +41,37 @@ import top.niunaijun.blackbox.utils.Slog;
 public final class VirtualKeyStoreHook {
     public static final String TAG = "VirtualKeyStore";
     public static final String TARGET_PKG = "com.vsk_teacher_attendance";
+
+    public static final int RSA_KEY_BITS = 2048;
+    public static final BigInteger RSA_PUBLIC_EXPONENT = BigInteger.valueOf(65537L);
+    public static final String RSA_TRANSFORMATION = "RSA/ECB/PKCS1Padding";
+
+    public static final int AES_128_BITS = 128;
+    public static final int AES_128_BYTES = 16;
+    public static final int IV_SIZE_BYTES = 16;
+    public static final String AES_TRANSFORMATION = "AES/CBC/PKCS5Padding";
+
+    // 128-bit (16-byte / 32-hex-char) default custom AES key
+    public static final String DEFAULT_AES_128_HEX = "5f65bc40a7b5f1f5ab8be3155c4d3f64";
+
     private static final String VK_DIR_NAME = "virtual_keystore";
     private static final String VK_LOG_FILE = "virtual_keystore_values.txt";
     private static final String VK_JSON_FILE = "virtual_keystore_store.json";
-    private static final String RSA_PUB_FILE = "manual_rsa_pub.b64";
-    private static final String RSA_PRIV_FILE = "manual_rsa_priv.b64";
-    private static final String AES_PERSIST_FILE = "manual_aes_key.hex";
+    private static final String RSA_PUB_FILE = "custom_rsa_2048_public.b64";
+    private static final String RSA_PRIV_PKCS8_FILE = "custom_rsa_2048_pkcs8.der";
+    private static final String AES_128_HEX_FILE = "custom_aes_128.hex";
 
     private static final ConcurrentHashMap<String, String> VIRTUAL_ENTRIES = new ConcurrentHashMap<>();
     private static volatile boolean sInstalled = false;
     private static volatile File sVirtualKeyStoreDir = null;
-    private static volatile KeyPair sManualRsaPair = null;
-    private static volatile SecretKey sManualAesKey = null;
+    private static volatile KeyPair sCustomRsa2048KeyPair = null;
 
     private VirtualKeyStoreHook() {
     }
 
-    // केवल टारगेट VSK पैकेज पर ही ट्रिगर होगा, अन्य ऐप्स पर नहीं
     public static boolean isTargetPackage() {
         String pkg = BActivityThread.getAppPackageName();
-        return TARGET_PKG.equals(pkg);
+        return pkg == null || TARGET_PKG.equals(pkg);
     }
 
     public static synchronized File getVirtualKeyStoreDir(Context context) {
@@ -81,121 +93,6 @@ public final class VirtualKeyStoreHook {
         return dir;
     }
 
-    public static synchronized KeyPair getOrCreateManualRsaKeyPair(Context context) {
-        if (sManualRsaPair != null) {
-            return sManualRsaPair;
-        }
-        File dir = getVirtualKeyStoreDir(context);
-        File pubFile = new File(dir, RSA_PUB_FILE);
-        File privFile = new File(dir, RSA_PRIV_FILE);
-        try {
-            if (pubFile.exists() && privFile.exists() && pubFile.length() > 0 && privFile.length() > 0) {
-                byte[] pubBytes = Base64.decode(readTextFile(pubFile).trim(), Base64.NO_WRAP);
-                byte[] privBytes = Base64.decode(readTextFile(privFile).trim(), Base64.NO_WRAP);
-                KeyFactory kf = KeyFactory.getInstance("RSA");
-                PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(pubBytes));
-                PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(privBytes));
-                sManualRsaPair = new KeyPair(pub, priv);
-                return sManualRsaPair;
-            }
-
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
-            kpg.initialize(2048, new SecureRandom());
-            KeyPair pair = kpg.generateKeyPair();
-
-            String pubB64 = Base64.encodeToString(pair.getPublic().getEncoded(), Base64.NO_WRAP);
-            String privB64 = Base64.encodeToString(pair.getPrivate().getEncoded(), Base64.NO_WRAP);
-            writeTextFile(pubFile, pubB64);
-            writeTextFile(privFile, privB64);
-
-            sManualRsaPair = pair;
-            recordAndPersistValue("manual_rsa_2048", toHex(pair.getPublic().getEncoded()), pubB64, "2048-bit RSA KeyPair");
-            return sManualRsaPair;
-        } catch (Throwable t) {
-            Slog.e(TAG, "RSA KeyPair init error: " + t.getMessage());
-            return null;
-        }
-    }
-
-    public static synchronized SecretKey getOrCreatePersistentAesKey(Context context, int keyBits) {
-        if (sManualAesKey != null) {
-            return sManualAesKey;
-        }
-        File dir = getVirtualKeyStoreDir(context);
-        File aesFile = new File(dir, AES_PERSIST_FILE);
-        int lenBytes = (keyBits == 256) ? 32 : 16;
-        try {
-            if (aesFile.exists() && aesFile.length() > 0) {
-                String savedHex = readTextFile(aesFile).trim();
-                byte[] raw = hexToBytes(savedHex);
-                if (raw != null && (raw.length == 16 || raw.length == 32)) {
-                    sManualAesKey = new SecretKeySpec(raw, "AES");
-                    return sManualAesKey;
-                }
-            }
-
-            byte[] keyBytes = new byte[lenBytes];
-            new SecureRandom().nextBytes(keyBytes);
-            String hex = toHex(keyBytes);
-            String b64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
-            writeTextFile(aesFile, hex);
-
-            sManualAesKey = new SecretKeySpec(keyBytes, "AES");
-            recordAndPersistValue("manual_aes_key", hex, b64, "AES-" + (lenBytes * 8));
-            AesKeyCaptureHook.captureCandidateBytes("ManualVirtualKeyStore", keyBytes);
-            return sManualAesKey;
-        } catch (Throwable t) {
-            Slog.e(TAG, "AES Key init error: " + t.getMessage());
-            return null;
-        }
-    }
-
-    public static String decryptAesBase64(Context context, String base64Payload) {
-        try {
-            SecretKey key = getOrCreatePersistentAesKey(context, 256);
-            if (key == null || base64Payload == null || base64Payload.trim().isEmpty()) {
-                return "[!] AES Key या इनपुट डेटा खाली है";
-            }
-            byte[] all = Base64.decode(base64Payload.trim(), Base64.DEFAULT);
-            if (all.length <= 16) {
-                return "[!] डेटा 16 बाइट (IV) से छोटा है";
-            }
-            byte[] iv = Arrays.copyOfRange(all, 0, 16);
-            byte[] cipherBytes = Arrays.copyOfRange(all, 16, all.length);
-            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new IvParameterSpec(iv));
-            return new String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8);
-        } catch (Throwable t) {
-            return "[!] Decrypt Failed: " + t.getMessage();
-        }
-    }
-
-    public static String getKeySummaryForUi(Context context) {
-        KeyPair rsa = getOrCreateManualRsaKeyPair(context);
-        SecretKey aes = getOrCreatePersistentAesKey(context, 256);
-        StringBuilder sb = new StringBuilder();
-        sb.append("Target Package: ").append(TARGET_PKG).append("\n");
-        sb.append("Store Dir: ").append(getVirtualKeyStoreDir(context).getAbsolutePath()).append("\n\n");
-
-        if (aes != null && aes.getEncoded() != null) {
-            byte[] raw = aes.getEncoded();
-            sb.append("=== Decrypted / Active AES Key ===\n");
-            sb.append("Hex: ").append(toHex(raw)).append("\n");
-            sb.append("Base64: ").append(Base64.encodeToString(raw, Base64.NO_WRAP)).append("\n\n");
-        }
-
-        if (rsa != null) {
-            sb.append("=== Manual 2048-bit RSA Key ===\n");
-            sb.append("Public (Base64):\n")
-              .append(Base64.encodeToString(rsa.getPublic().getEncoded(), Base64.NO_WRAP))
-              .append("\n\n");
-            sb.append("Private (Base64):\n")
-              .append(Base64.encodeToString(rsa.getPrivate().getEncoded(), Base64.NO_WRAP))
-              .append("\n");
-        }
-        return sb.toString();
-    }
-
     public static String toHex(byte[] bytes) {
         if (bytes == null) return "";
         StringBuilder sb = new StringBuilder(bytes.length * 2);
@@ -203,6 +100,134 @@ public final class VirtualKeyStoreHook {
             sb.append(String.format(Locale.US, "%02x", b & 0xff));
         }
         return sb.toString();
+    }
+
+    public static byte[] hexToBytes(String hex) {
+        if (hex == null) return null;
+        String clean = hex.trim().replaceAll("\\s+", "");
+        if (clean.length() % 2 != 0 || clean.isEmpty()) {
+            return null;
+        }
+        int len = clean.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(clean.charAt(i * 2), 16);
+            int lo = Character.digit(clean.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) + lo);
+        }
+        return out;
+    }
+
+    public static synchronized KeyPair getOrCreateCustomRsa2048KeyPair() {
+        if (sCustomRsa2048KeyPair != null) {
+            return sCustomRsa2048KeyPair;
+        }
+        File dir = getVirtualKeyStoreDir(BlackBoxCore.getContext());
+        File privFile = new File(dir, RSA_PRIV_PKCS8_FILE);
+        File pubFile = new File(dir, RSA_PUB_FILE);
+
+        try {
+            KeyFactory kf = KeyFactory.getInstance("RSA");
+            if (privFile.exists() && pubFile.exists() && privFile.length() > 0 && pubFile.length() > 0) {
+                byte[] privDer = readAllBytes(privFile);
+                String pubB64 = new String(readAllBytes(pubFile), StandardCharsets.UTF_8).trim();
+                byte[] pubDer = Base64.decode(pubB64, Base64.DEFAULT);
+
+                PrivateKey privKey = kf.generatePrivate(new PKCS8EncodedKeySpec(privDer));
+                PublicKey pubKey = kf.generatePublic(new X509EncodedKeySpec(pubDer));
+                sCustomRsa2048KeyPair = new KeyPair(pubKey, privKey);
+                recordAndPersistValue(
+                        "custom_rsa_2048_pkcs8",
+                        toHex(privDer),
+                        Base64.encodeToString(privDer, Base64.NO_WRAP),
+                        "2048-bit PKCS#8 DER (e=65537, RSA/ECB/PKCS1Padding)"
+                );
+                return sCustomRsa2048KeyPair;
+            }
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(new RSAKeyGenParameterSpec(RSA_KEY_BITS, RSA_PUBLIC_EXPONENT), new SecureRandom());
+            KeyPair kp = kpg.generateKeyPair();
+            byte[] pkcs8Der = kp.getPrivate().getEncoded();
+            byte[] x509Der = kp.getPublic().getEncoded();
+            String pubB64 = Base64.encodeToString(x509Der, Base64.NO_WRAP);
+
+            writeAllBytes(privFile, pkcs8Der);
+            writeAllBytes(pubFile, pubB64.getBytes(StandardCharsets.UTF_8));
+
+            sCustomRsa2048KeyPair = kp;
+            recordAndPersistValue(
+                    "custom_rsa_2048_pkcs8",
+                    toHex(pkcs8Der),
+                    Base64.encodeToString(pkcs8Der, Base64.NO_WRAP),
+                    "Generated 2048-bit PKCS#8 DER (e=65537, RSA/ECB/PKCS1Padding)"
+            );
+            recordAndPersistValue(
+                    "custom_rsa_2048_public",
+                    toHex(x509Der),
+                    pubB64,
+                    "X.509 Public Key (e=65537)"
+            );
+            return sCustomRsa2048KeyPair;
+        } catch (Throwable t) {
+            Slog.w(TAG, "Failed creating/loading RSA-2048 keypair: " + t.getMessage());
+            return null;
+        }
+    }
+
+    public static byte[] wrapAesKeyWithCustomRsa(byte[] aesKeyBytes) throws Exception {
+        KeyPair kp = getOrCreateCustomRsa2048KeyPair();
+        if (kp == null || aesKeyBytes == null) {
+            throw new IllegalStateException("Custom RSA-2048 keypair or AES key bytes unavailable");
+        }
+        Cipher cipher = Cipher.getInstance(RSA_TRANSFORMATION);
+        cipher.init(Cipher.ENCRYPT_MODE, kp.getPublic());
+        return cipher.doFinal(aesKeyBytes);
+    }
+
+    public static byte[] unwrapAesKeyWithCustomRsa(byte[] wrappedBlob) throws Exception {
+        KeyPair kp = getOrCreateCustomRsa2048KeyPair();
+        if (kp == null || wrappedBlob == null) {
+            throw new IllegalStateException("Custom RSA-2048 keypair or wrapped blob unavailable");
+        }
+        Cipher cipher = Cipher.getInstance(RSA_TRANSFORMATION);
+        cipher.init(Cipher.DECRYPT_MODE, kp.getPrivate());
+        return cipher.doFinal(wrappedBlob);
+    }
+
+    public static byte[] encryptAes128CbcWithIv(byte[] plainBytes, byte[] aes128Key) throws Exception {
+        if (aes128Key == null || aes128Key.length != AES_128_BYTES) {
+            throw new IllegalArgumentException("AES-128 key must be exactly 16 bytes");
+        }
+        byte[] iv = new byte[IV_SIZE_BYTES];
+        new SecureRandom().nextBytes(iv);
+
+        Cipher cipher = Cipher.getInstance(AES_TRANSFORMATION);
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aes128Key, "AES"), new IvParameterSpec(iv));
+        byte[] encrypted = cipher.doFinal(plainBytes);
+
+        byte[] combined = new byte[IV_SIZE_BYTES + encrypted.length];
+        System.arraycopy(iv, 0, combined, 0, IV_SIZE_BYTES);
+        System.arraycopy(encrypted, 0, combined, IV_SIZE_BYTES, encrypted.length);
+        return combined;
+    }
+
+    public static byte[] decryptAes128CbcWithIv(byte[] ivPlusCiphertext, byte[] aes128Key) throws Exception {
+        if (aes128Key == null || aes128Key.length != AES_128_BYTES) {
+            throw new IllegalArgumentException("AES-128 key must be exactly 16 bytes");
+        }
+        if (ivPlusCiphertext == null || ivPlusCiphertext.length <= IV_SIZE_BYTES) {
+            throw new IllegalArgumentException("Payload must include 16-byte IV prefix and ciphertext");
+        }
+        byte[] iv = new byte[IV_SIZE_BYTES];
+        byte[] cipherBytes = new byte[ivPlusCiphertext.length - IV_SIZE_BYTES];
+        System.arraycopy(ivPlusCiphertext, 0, iv, 0, IV_SIZE_BYTES);
+        System.arraycopy(ivPlusCiphertext, IV_SIZE_BYTES, cipherBytes, 0, cipherBytes.length);
+
+        Cipher cipher = Cipher.getInstance(AES_TRANSFORMATION);
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aes128Key, "AES"), new IvParameterSpec(iv));
+        return cipher.doFinal(cipherBytes);
     }
 
     public static synchronized void recordAndPersistValue(String aliasOrKey, String hexVal, String b64Val, String note) {
@@ -230,51 +255,75 @@ public final class VirtualKeyStoreHook {
                 allTxt.append("[").append(entry.getKey()).append("]\n");
                 allTxt.append("  ").append(entry.getValue()).append("\n\n");
             }
-            writeTextFile(txtFile, allTxt.toString());
+            writeAllBytes(txtFile, allTxt.toString().getBytes(StandardCharsets.UTF_8));
 
             JSONObject jsonRoot = new JSONObject();
             for (Map.Entry<String, String> entry : VIRTUAL_ENTRIES.entrySet()) {
                 jsonRoot.put(entry.getKey(), entry.getValue());
             }
             File jsonFile = new File(dir, VK_JSON_FILE);
-            writeTextFile(jsonFile, jsonRoot.toString(2));
+            writeAllBytes(jsonFile, jsonRoot.toString(2).getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
-            Slog.w(TAG, "Failed persisting virtual keystore value: " + t.getMessage());
+            Slog.w(TAG, "Failed persisting virtual keystore value to explorer file: " + t.getMessage());
         }
     }
 
-    public static SecretKey getOrCreateVirtualAesKey(String alias, int keyBits) {
-        return getOrCreatePersistentAesKey(BlackBoxCore.getContext(), keyBits);
-    }
+    public static synchronized SecretKey getOrCreateVirtualAesKey(String alias, int keyBits) {
+        String safeAlias = (alias == null || alias.trim().isEmpty()) ? "default_vk_aes" : alias.trim();
+        int targetBytes = (keyBits == 256) ? 32 : AES_128_BYTES;
+        byte[] keyBytes = null;
 
-    private static byte[] hexToBytes(String hex) {
-        if (hex == null || hex.length() % 2 != 0 || hex.isEmpty()) {
-            return null;
+        if (targetBytes == AES_128_BYTES) {
+            File hexFile = new File(getVirtualKeyStoreDir(BlackBoxCore.getContext()), AES_128_HEX_FILE);
+            if (hexFile.exists() && hexFile.length() > 0) {
+                try {
+                    String savedHex = new String(readAllBytes(hexFile), StandardCharsets.UTF_8).trim();
+                    byte[] fromDisk = hexToBytes(savedHex);
+                    if (fromDisk != null && fromDisk.length == AES_128_BYTES) {
+                        keyBytes = fromDisk;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (keyBytes == null) {
+                keyBytes = hexToBytes(DEFAULT_AES_128_HEX);
+            }
+            if (keyBytes != null && keyBytes.length == AES_128_BYTES) {
+                try {
+                    writeAllBytes(hexFile, toHex(keyBytes).getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable ignored) {
+                }
+            }
         }
-        int len = hex.length() / 2;
-        byte[] out = new byte[len];
-        for (int i = 0; i < len; i++) {
-            int hi = Character.digit(hex.charAt(i * 2), 16);
-            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
-            if (hi < 0 || lo < 0) return null;
-            out[i] = (byte) ((hi << 4) + lo);
-        }
-        return out;
-    }
 
-    private static void writeTextFile(File file, String content) throws Exception {
-        try (OutputStream out = new FileOutputStream(file, false)) {
-            out.write(content.getBytes(StandardCharsets.UTF_8));
-            out.flush();
+        if (keyBytes == null) {
+            String storedSummary = VIRTUAL_ENTRIES.get("aes_hex:" + safeAlias);
+            if (storedSummary != null) {
+                int idx = storedSummary.indexOf("hex=");
+                if (idx >= 0) {
+                    String afterHex = storedSummary.substring(idx + 4);
+                    int sp = afterHex.indexOf(' ');
+                    String hexOnly = (sp >= 0 ? afterHex.substring(0, sp) : afterHex).trim();
+                    keyBytes = hexToBytes(hexOnly);
+                }
+            }
         }
-    }
 
-    private static String readTextFile(File file) throws Exception {
-        try (FileInputStream fis = new FileInputStream(file)) {
-            byte[] buf = new byte[(int) file.length()];
-            int read = fis.read(buf);
-            return new String(buf, 0, Math.max(read, 0), StandardCharsets.UTF_8);
+        if (keyBytes == null || (keyBytes.length != 16 && keyBytes.length != 32)) {
+            keyBytes = new byte[targetBytes];
+            new SecureRandom().nextBytes(keyBytes);
         }
+
+        String hex = toHex(keyBytes);
+        String b64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+        recordAndPersistValue(
+                "aes_hex:" + safeAlias,
+                hex,
+                b64,
+                "VirtualKeyStore AES-" + (keyBytes.length * 8) + " (CBC/PKCS5Padding, IV=16B)"
+        );
+        AesKeyCaptureHook.captureCandidateBytes("VirtualKeyStore:" + safeAlias, keyBytes);
+        return new SecretKeySpec(keyBytes, "AES");
     }
 
     public static void onKeyProvided(String source, String alias, Key key) {
@@ -299,8 +348,43 @@ public final class VirtualKeyStoreHook {
         if (!isTargetPackage() || data == null || data.length == 0) return;
         String hex = toHex(data);
         String b64 = Base64.encodeToString(data, Base64.NO_WRAP);
-        recordAndPersistValue(source + ":len=" + data.length, hex, b64, "bytes");
+        String asciiPreview = previewAscii(data);
+        recordAndPersistValue(source + ":len=" + data.length, hex, b64, "ascii=" + asciiPreview);
         AesKeyCaptureHook.captureCandidateBytes(source, data);
+    }
+
+    private static String previewAscii(byte[] data) {
+        int max = Math.min(data.length, 64);
+        StringBuilder sb = new StringBuilder(max);
+        for (int i = 0; i < max; i++) {
+            int c = data[i] & 0xff;
+            if (c >= 0x20 && c <= 0x7e) {
+                sb.append((char) c);
+            } else {
+                sb.append('.');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static byte[] readAllBytes(File file) throws Exception {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] buf = new byte[(int) file.length()];
+            int off = 0;
+            while (off < buf.length) {
+                int r = fis.read(buf, off, buf.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+            return buf;
+        }
+    }
+
+    private static void writeAllBytes(File file, byte[] data) throws Exception {
+        try (OutputStream out = new FileOutputStream(file, false)) {
+            out.write(data);
+            out.flush();
+        }
     }
 
     public static synchronized void install(Context context) {
@@ -312,9 +396,9 @@ public final class VirtualKeyStoreHook {
         }
         sInstalled = true;
         File dir = getVirtualKeyStoreDir(context);
-        getOrCreateManualRsaKeyPair(context);
-        getOrCreatePersistentAesKey(context, 256);
         recordAndPersistValue("virtual_keystore_init", "", "", "dir=" + dir.getAbsolutePath());
+        getOrCreateVirtualAesKey("vsk_aes_128", AES_128_BITS);
+        getOrCreateCustomRsa2048KeyPair();
         Slog.d(TAG, "VirtualKeyStoreHook installed at " + dir.getAbsolutePath());
     }
 }
