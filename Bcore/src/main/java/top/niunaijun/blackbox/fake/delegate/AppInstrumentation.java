@@ -162,7 +162,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public ActivityResult execStartActivity(
             Context who, IBinder contextThread, IBinder token, Activity target,
-            Intent intent, int requestCode, Bundle options) {
+            Intent intent, int requestCode, Bundle options) throws Throwable {
         return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
     }
 }
