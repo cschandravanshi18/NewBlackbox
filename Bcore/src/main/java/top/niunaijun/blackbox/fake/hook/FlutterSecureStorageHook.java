@@ -89,30 +89,28 @@ public class FlutterSecureStorageHook {
         return VirtualKeyStoreHook.getKeySummaryForUi();
     }
 
+    public static String getKeySummaryForUi(Context context) {
+        return VirtualKeyStoreHook.getKeySummaryForUi(context);
+    }
+
+    public static String getKeySummaryForUi(Context context, String extraInfo) {
+        return VirtualKeyStoreHook.getKeySummaryForUi(context, extraInfo);
+    }
+
     public static String decryptAesBase64(String base64Payload) {
-        return decryptAes128Base64(base64Payload, null);
+        return VirtualKeyStoreHook.decryptAesBase64(base64Payload);
     }
 
     public static String decryptAesBase64(String base64Payload, byte[] aesKey) {
-        return decryptAes128Base64(base64Payload, aesKey);
+        return VirtualKeyStoreHook.decryptAesBase64(base64Payload, aesKey);
+    }
+
+    public static String decryptAesBase64(String base64Payload, String hexOrB64Key) {
+        return VirtualKeyStoreHook.decryptAesBase64(base64Payload, hexOrB64Key);
     }
 
     public static String decryptAes128Base64(String base64Payload, byte[] aes128Key) {
-        if (base64Payload == null || base64Payload.trim().isEmpty()) {
-            return null;
-        }
-        try {
-            byte[] key = aes128Key;
-            if (key == null || key.length != VirtualKeyStoreHook.AES_128_BYTES) {
-                key = VirtualKeyStoreHook.getOrCreateVirtualAesKey("vsk_aes_128", VirtualKeyStoreHook.AES_128_BITS).getEncoded();
-            }
-            byte[] raw = Base64.decode(base64Payload.trim(), Base64.DEFAULT);
-            byte[] plain = VirtualKeyStoreHook.decryptAes128CbcWithIv(raw, key);
-            return new String(plain, StandardCharsets.UTF_8);
-        } catch (Throwable t) {
-            Slog.w(TAG, "decryptAes128Base64 failed: " + t.getMessage());
-            return null;
-        }
+        return VirtualKeyStoreHook.decryptAesBase64(base64Payload, aes128Key);
     }
 
     public static byte[] replaceUuidBytesIfNeeded(byte[] input) {
