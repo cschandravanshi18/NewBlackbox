@@ -10,12 +10,9 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -86,6 +83,18 @@ public class FlutterSecureStorageHook {
             Slog.w(TAG, "custom_device_uuid.txt not found or not valid 36-char UUID");
         }
         return null;
+    }
+
+    public static String getKeySummaryForUi() {
+        return VirtualKeyStoreHook.getKeySummaryForUi();
+    }
+
+    public static String decryptAesBase64(String base64Payload) {
+        return decryptAes128Base64(base64Payload, null);
+    }
+
+    public static String decryptAesBase64(String base64Payload, byte[] aesKey) {
+        return decryptAes128Base64(base64Payload, aesKey);
     }
 
     public static String decryptAes128Base64(String base64Payload, byte[] aes128Key) {
@@ -179,7 +188,6 @@ public class FlutterSecureStorageHook {
         if (base == null) {
             return null;
         }
-        // Avoid wrapping SharedPreferencesImpl when caller expects concrete SharedPreferencesImpl
         if (!SharedPreferences.class.equals(base.getClass()) && Proxy.isProxyClass(base.getClass())) {
             return base;
         }

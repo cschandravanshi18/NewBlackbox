@@ -326,6 +326,33 @@ public final class VirtualKeyStoreHook {
         return new SecretKeySpec(keyBytes, "AES");
     }
 
+    public static String getKeySummaryForUi() {
+        install(BlackBoxCore.getContext());
+        SecretKey aesKey = getOrCreateVirtualAesKey("vsk_aes_128", AES_128_BITS);
+        byte[] aesBytes = aesKey != null && aesKey.getEncoded() != null
+                ? aesKey.getEncoded()
+                : hexToBytes(DEFAULT_AES_128_HEX);
+        String aesHex = aesBytes != null ? toHex(aesBytes) : DEFAULT_AES_128_HEX;
+        String aesB64 = aesBytes != null ? Base64.encodeToString(aesBytes, Base64.NO_WRAP) : "";
+
+        KeyPair kp = getOrCreateCustomRsa2048KeyPair();
+        String pubB64 = kp != null && kp.getPublic() != null && kp.getPublic().getEncoded() != null
+                ? Base64.encodeToString(kp.getPublic().getEncoded(), Base64.NO_WRAP)
+                : "";
+        String privPkcs8B64 = kp != null && kp.getPrivate() != null && kp.getPrivate().getEncoded() != null
+                ? Base64.encodeToString(kp.getPrivate().getEncoded(), Base64.NO_WRAP)
+                : "";
+
+        return "Target Package: " + TARGET_PKG + "\n"
+                + "Store Dir: " + getVirtualKeyStoreDir(BlackBoxCore.getContext()).getAbsolutePath() + "\n\n"
+                + "=== Active AES-128 Key (CBC/PKCS5Padding, IV=16B) ===\n"
+                + "Hex (32 chars): " + aesHex + "\n"
+                + "Base64: " + aesB64 + "\n\n"
+                + "=== Custom RSA-2048 Key (e=65537, RSA/ECB/PKCS1Padding) ===\n"
+                + "Public (X.509 Base64):\n" + pubB64 + "\n\n"
+                + "Private (PKCS#8 DER Base64):\n" + privPkcs8B64;
+    }
+
     public static void onKeyProvided(String source, String alias, Key key) {
         if (!isTargetPackage()) return;
         byte[] encoded = null;
