@@ -23,27 +23,23 @@
 #define LOGP(...) __android_log_print(ANDROID_LOG_INFO, PAYLOAD_TAG, __VA_ARGS__)
 #define LOGA(...) __android_log_print(ANDROID_LOG_INFO, AES_TAG, __VA_ARGS__)
 
-static const char* DEFAULT_FALLBACK_UUID = "43a1c5b4-1301-4a28-826c-5822d5328b38";
 static char g_custom_uuid[64] = {0};
 static char g_last_aes_hex[129] = {0};
 static __thread bool g_in_log = false;
 static __thread bool g_in_aes_log = false;
 static bool g_ssl_write_hooked = false;
 static bool g_ssl_write_ex_hooked = false;
-static bool g_bio_write_hooked = false;
 static bool g_ssl_logged_status = false;
 static bool g_crypto_hooked = false;
 static bool g_jni_hooked = false;
 
 typedef struct ssl_st SSL;
-typedef struct bio_st BIO;
 typedef struct evp_cipher_ctx_st EVP_CIPHER_CTX;
 typedef struct evp_cipher_st EVP_CIPHER;
 typedef struct aes_key_st AES_KEY;
 
 static int (*orig_ssl_write)(SSL* ssl, const void* buf, int num) = nullptr;
 static int (*orig_ssl_write_ex)(SSL* ssl, const void* buf, size_t num, size_t* written) = nullptr;
-static int (*orig_bio_write)(BIO* b, const void* buf, int len) = nullptr;
 static void* (*orig_dlopen)(const char* filename, int flags) = nullptr;
 static void* (*orig_android_dlopen_ext)(const char* filename, int flags, const void* extinfo) = nullptr;
 
@@ -55,73 +51,18 @@ static int (*orig_AES_set_encrypt_key)(const uint8_t* userKey, const int bits, A
 static void (*orig_GetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) = nullptr;
 static void (*orig_SetByteArrayRegion)(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) = nullptr;
 
-static bool is_uuid_v4_like(const char* str, int nBytes) {
-    if (!str) {
+static bool is_target_vsk_process() {
+    FILE* f = fopen("/proc/self/cmdline", "r");
+    if (!f) {
         return false;
     }
-    size_t len = (nBytes < 0) ? strlen(str) : (size_t)nBytes;
-    if (len != 36) {
+    char cmd[256] = {0};
+    size_t n = fread(cmd, 1, sizeof(cmd) - 1, f);
+    fclose(f);
+    if (n == 0) {
         return false;
     }
-    for (size_t i = 0; i < 36; i++) {
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (str[i] != '-') {
-                return false;
-            }
-        } else {
-            if (!isxdigit((unsigned char)str[i])) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static bool load_custom_uuid() {
-    const char* paths[] = {
-        "/data/user/0/top.niunaijun.blackbox/files/custom_device_uuid.txt",
-        "/data/data/top.niunaijun.blackbox/files/custom_device_uuid.txt",
-        "/sdcard/Download/BlackBoxShare/custom_device_uuid.txt",
-        "/storage/emulated/0/Download/BlackBoxShare/custom_device_uuid.txt"
-    };
-
-    for (size_t idx = 0; idx < sizeof(paths) / sizeof(paths[0]); idx++) {
-        FILE* f = fopen(paths[idx], "r");
-        if (!f) {
-            continue;
-        }
-        char buf[64] = {0};
-        if (fgets(buf, sizeof(buf), f)) {
-            size_t len = strlen(buf);
-            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
-                               buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
-                buf[--len] = '\0';
-            }
-            if (is_uuid_v4_like(buf, (int)len)) {
-                memset(g_custom_uuid, 0, sizeof(g_custom_uuid));
-                memcpy(g_custom_uuid, buf, 36);
-                g_custom_uuid[36] = '\0';
-                fclose(f);
-                return true;
-            }
-        }
-        fclose(f);
-    }
-
-    if (is_uuid_v4_like(DEFAULT_FALLBACK_UUID, 36)) {
-        memcpy(g_custom_uuid, DEFAULT_FALLBACK_UUID, 36);
-        g_custom_uuid[36] = '\0';
-        return true;
-    }
-    return false;
-}
-
-static void ensure_uuid_loaded() {
-    if (g_custom_uuid[0] == '\0') {
-        if (load_custom_uuid()) {
-            LOGD("Active custom UUID (len=36): %s", g_custom_uuid);
-        }
-    }
+    return strstr(cmd, "com.vsk_teacher_attendance") != nullptr;
 }
 
 static bool is_all_zero_or_ff(const uint8_t* b, size_t len) {
@@ -182,94 +123,6 @@ static int my_AES_set_encrypt_key(const uint8_t* userKey, const int bits, AES_KE
     return orig_AES_set_encrypt_key ? orig_AES_set_encrypt_key(userKey, bits, key) : -1;
 }
 
-static const char* find_mem_case_insensitive(const char* haystack, size_t haystack_len, const char* needle) {
-    size_t needle_len = strlen(needle);
-    if (needle_len == 0 || haystack_len < needle_len) {
-        return nullptr;
-    }
-    for (size_t i = 0; i + needle_len <= haystack_len; i++) {
-        size_t j = 0;
-        while (j < needle_len &&
-               tolower((unsigned char)haystack[i + j]) == tolower((unsigned char)needle[j])) {
-            j++;
-        }
-        if (j == needle_len) {
-            return haystack + i;
-        }
-    }
-    return nullptr;
-}
-
-static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
-    ensure_uuid_loaded();
-    if (!buf || len < 36 || g_custom_uuid[0] == '\0') {
-        return false;
-    }
-
-    char* data = (char*)buf;
-    bool replaced = false;
-
-    if (len == 36 && is_uuid_v4_like(data, 36)) {
-        if (memcmp(data, g_custom_uuid, 36) != 0) {
-            memcpy(data, g_custom_uuid, 36);
-            return true;
-        }
-        return false;
-    }
-
-    const char* keys[] = {
-        "device_uuid",
-        "device-uuid",
-        "deviceuuid",
-        "device_id",
-        "device-id",
-        "deviceid",
-        "uuid"
-    };
-
-    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
-        const char* key = keys[k];
-        size_t key_len = strlen(key);
-        const char* cursor = data;
-        size_t remaining = len;
-
-        while (remaining >= key_len + 36) {
-            const char* hit = find_mem_case_insensitive(cursor, remaining, key);
-            if (!hit) {
-                break;
-            }
-            size_t hit_offset = (size_t)(hit - data);
-            size_t search_start = hit_offset + key_len;
-            size_t search_end = (search_start + 64 <= len - 36) ? (search_start + 64) : (len - 36);
-
-            for (size_t p = search_start; p <= search_end; p++) {
-                if (is_uuid_v4_like(data + p, 36)) {
-                    if (memcmp(data + p, g_custom_uuid, 36) != 0) {
-                        memcpy(data + p, g_custom_uuid, 36);
-                        replaced = true;
-                    }
-                    break;
-                }
-            }
-            cursor = hit + key_len;
-            remaining = len - (size_t)(cursor - data);
-        }
-    }
-
-    if (find_mem_case_insensitive(data, len, "teacher_code") != nullptr && len >= 36) {
-        for (size_t p = 0; p + 36 <= len; p++) {
-            if (is_uuid_v4_like(data + p, 36)) {
-                if (memcmp(data + p, g_custom_uuid, 36) != 0) {
-                    memcpy(data + p, g_custom_uuid, 36);
-                    replaced = true;
-                }
-            }
-        }
-    }
-
-    return replaced;
-}
-
 static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, jbyte* buf) {
     if (orig_GetByteArrayRegion) {
         orig_GetByteArrayRegion(env, array, start, len, buf);
@@ -277,26 +130,11 @@ static void my_GetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, js
     if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
         log_candidate_aes_bytes("JNI_GetByteArrayRegion", buf, (size_t)len);
     }
-    if (buf != nullptr && len > 0 && len <= 65536) {
-        replace_any_device_uuid_in_buffer(buf, (size_t)len);
-    }
 }
 
 static void my_SetByteArrayRegion(JNIEnv* env, jbyteArray array, jsize start, jsize len, const jbyte* buf) {
     if (!g_in_aes_log && buf != nullptr && (len == 16 || len == 32)) {
         log_candidate_aes_bytes("JNI_SetByteArrayRegion", buf, (size_t)len);
-    }
-    if (buf != nullptr && len > 0 && len <= 65536 && orig_SetByteArrayRegion) {
-        void* mut = malloc((size_t)len);
-        if (mut) {
-            memcpy(mut, buf, (size_t)len);
-            if (replace_any_device_uuid_in_buffer(mut, (size_t)len)) {
-                orig_SetByteArrayRegion(env, array, start, len, (const jbyte*)mut);
-                free(mut);
-                return;
-            }
-            free(mut);
-        }
     }
     if (orig_SetByteArrayRegion) {
         orig_SetByteArrayRegion(env, array, start, len, buf);
@@ -367,6 +205,146 @@ static void hook_jni_byte_array_fns() {
         g_jni_hooked = true;
     }
     xdl_close(art_handle);
+}
+
+static bool load_custom_uuid() {
+    const char* paths[] = {
+        "/data/user/0/top.niunaijun.blackbox/files/custom_device_uuid.txt",
+        "/data/data/top.niunaijun.blackbox/files/custom_device_uuid.txt",
+        "/sdcard/Download/BlackBoxShare/custom_device_uuid.txt",
+        "/storage/emulated/0/Download/BlackBoxShare/custom_device_uuid.txt"
+    };
+
+    for (size_t idx = 0; idx < sizeof(paths) / sizeof(paths[0]); idx++) {
+        FILE* f = fopen(paths[idx], "r");
+        if (!f) {
+            continue;
+        }
+        char buf[64] = {0};
+        if (fgets(buf, sizeof(buf), f)) {
+            size_t len = strlen(buf);
+            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+                buf[--len] = '\0';
+            }
+            if (len == 36) {
+                memset(g_custom_uuid, 0, sizeof(g_custom_uuid));
+                memcpy(g_custom_uuid, buf, 36);
+                g_custom_uuid[36] = '\0';
+                fclose(f);
+                return true;
+            }
+        }
+        fclose(f);
+    }
+    return false;
+}
+
+static void ensure_uuid_loaded() {
+    if (g_custom_uuid[0] == '\0') {
+        load_custom_uuid();
+    }
+}
+
+static bool is_uuid_v4_like(const char* str, int nBytes) {
+    if (!str) {
+        return false;
+    }
+    size_t len = (nBytes < 0) ? strlen(str) : (size_t)nBytes;
+    if (len != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (str[i] != '-') {
+                return false;
+            }
+        } else {
+            if (!isxdigit((unsigned char)str[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static const char* find_mem_case_insensitive(const char* haystack, size_t haystack_len, const char* needle) {
+    size_t needle_len = strlen(needle);
+    if (needle_len == 0 || haystack_len < needle_len) {
+        return nullptr;
+    }
+    for (size_t i = 0; i + needle_len <= haystack_len; i++) {
+        size_t j = 0;
+        while (j < needle_len &&
+               tolower((unsigned char)haystack[i + j]) == tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == needle_len) {
+            return haystack + i;
+        }
+    }
+    return nullptr;
+}
+
+static bool replace_any_device_uuid_in_buffer(void* buf, size_t len) {
+    ensure_uuid_loaded();
+    if (!buf || len < 36 || g_custom_uuid[0] == '\0') {
+        return false;
+    }
+
+    char* data = (char*)buf;
+
+    if (len == 36 && is_uuid_v4_like(data, 36)) {
+        if (memcmp(data, g_custom_uuid, 36) != 0) {
+            memcpy(data, g_custom_uuid, 36);
+            return true;
+        }
+        return false;
+    }
+
+    if (len < 42) {
+        return false;
+    }
+
+    const char* keys[] = {
+        "device_uuid",
+        "device-uuid",
+        "deviceuuid",
+        "device_id",
+        "device-id",
+        "deviceid",
+        "uuid"
+    };
+
+    bool replaced = false;
+    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+        const char* key = keys[k];
+        size_t key_len = strlen(key);
+        const char* cursor = data;
+        size_t remaining = len;
+
+        while (remaining >= key_len + 36) {
+            const char* hit = find_mem_case_insensitive(cursor, remaining, key);
+            if (!hit) {
+                break;
+            }
+            size_t hit_offset = (size_t)(hit - data);
+            size_t search_start = hit_offset + key_len;
+            size_t search_end = (search_start + 64 <= len - 36) ? (search_start + 64) : (len - 36);
+
+            for (size_t p = search_start; p <= search_end; p++) {
+                if (is_uuid_v4_like(data + p, 36)) {
+                    if (memcmp(data + p, g_custom_uuid, 36) != 0) {
+                        memcpy(data + p, g_custom_uuid, 36);
+                        replaced = true;
+                    }
+                    break;
+                }
+            }
+            cursor = hit + key_len;
+            remaining = len - (size_t)(cursor - data);
+        }
+    }
+    return replaced;
 }
 
 static bool is_interesting_http_or_payload(const char* data, size_t len) {
@@ -472,62 +450,150 @@ int my_ssl_write_ex(SSL* ssl, const void* buf, size_t num, size_t* written) {
     return orig_ssl_write_ex ? orig_ssl_write_ex(ssl, buf, num, written) : 0;
 }
 
-int my_bio_write(BIO* b, const void* buf, int len) {
-    if (buf && len > 0 && len <= 65536 && orig_bio_write) {
-        size_t ulen = (size_t)len;
-        void* mut = malloc(ulen + 1);
-        if (mut) {
-            memcpy(mut, buf, ulen);
-            ((char*)mut)[ulen] = '\0';
-            bool replaced = replace_any_device_uuid_in_buffer(mut, ulen);
-            dump_payload_chunks(mut, ulen, "BIO_write", replaced);
-            int ret = orig_bio_write(b, mut, len);
-            free(mut);
-            return ret;
-        }
+#if defined(__aarch64__)
+static uint64_t decode_adrp_addr(uint64_t pc, uint32_t insn) {
+    uint64_t immhi = (insn >> 5) & 0x7FFFFULL;
+    uint64_t immlo = (insn >> 29) & 0x3ULL;
+    int64_t imm = (int64_t)((immhi << 2) | immlo);
+    if (imm & (1LL << 20)) {
+        imm |= ~((1LL << 21) - 1);
     }
-    return orig_bio_write ? orig_bio_write(b, buf, len) : -1;
+    return (pc & ~0xFFFULL) + (imm << 12);
 }
 
-static bool is_offset_in_exec_segment(struct dl_phdr_info* info, uintptr_t offset) {
-    for (int i = 0; i < info->dlpi_phnum; i++) {
-        const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
-        if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X)) {
-            if (offset >= ph->p_vaddr && offset + 16 <= ph->p_vaddr + ph->p_memsz) {
-                return true;
+static uintptr_t find_function_start_arm64(const uint8_t* exec_start, size_t exec_len, uintptr_t hit_addr) {
+    uintptr_t start_limit = (uintptr_t)exec_start;
+    uintptr_t min_scan = (hit_addr > start_limit + 0x800) ? (hit_addr - 0x800) : start_limit;
+    for (uintptr_t addr = hit_addr; addr >= min_scan; addr -= 4) {
+        uint32_t insn = *(const uint32_t*)addr;
+        if ((insn & 0xFFC07FFF) == 0xA9807BFD || (insn & 0xFFC07FFF) == 0xA9007BFD) {
+            return addr;
+        }
+        if ((insn & 0xFF8003FF) == 0xD10003FF && addr >= start_limit + 4) {
+            uint32_t prev = *(const uint32_t*)(addr - 4);
+            if ((prev & 0xFFC07FFF) == 0xA9807BFD || (prev & 0xFFC07FFF) == 0xA9007BFD) {
+                return addr - 4;
             }
         }
     }
-    return false;
+    return 0;
 }
 
+static uintptr_t scan_exec_for_string_ref_arm64(const uint8_t* rx_start, size_t rx_len, uintptr_t str_va) {
+    for (size_t c = 0; c + 8 <= rx_len; c += 4) {
+        uintptr_t pc = (uintptr_t)(rx_start + c);
+        uint32_t insn1 = *(const uint32_t*)pc;
+        if ((insn1 & 0x9F000000) == 0x90000000) {
+            uint32_t rd = insn1 & 0x1F;
+            uint64_t page = decode_adrp_addr((uint64_t)pc, insn1);
+
+            for (size_t look = 4; look <= 32 && c + look + 4 <= rx_len; look += 4) {
+                uint32_t insn2 = *(const uint32_t*)(pc + look);
+                uint32_t rn = (insn2 >> 5) & 0x1F;
+                if (rn != rd) {
+                    continue;
+                }
+                if ((insn2 & 0xFFC00000) == 0x91000000) {
+                    uint64_t imm12 = (insn2 >> 10) & 0xFFFULL;
+                    if (insn2 & (1ULL << 22)) {
+                        imm12 <<= 12;
+                    }
+                    if ((uintptr_t)(page + imm12) == str_va) {
+                        uintptr_t fn_start = find_function_start_arm64(rx_start, rx_len, pc);
+                        if (fn_start != 0) {
+                            return fn_start;
+                        }
+                    }
+                }
+                if ((insn2 & 0xFFC00000) == 0xF9400000) {
+                    uint64_t imm12 = ((insn2 >> 10) & 0xFFFULL) * 8ULL;
+                    uintptr_t slot_va = (uintptr_t)(page + imm12);
+                    if (slot_va >= (uintptr_t)rx_start - 0x800000 && slot_va <= (uintptr_t)rx_start + rx_len + 0x800000) {
+                        const uintptr_t* ptr_slot = (const uintptr_t*)slot_va;
+                        if (*ptr_slot == str_va) {
+                            uintptr_t fn_start = find_function_start_arm64(rx_start, rx_len, pc);
+                            if (fn_start != 0) {
+                                return fn_start;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static uintptr_t find_ssl_write_via_rodata_arm64(struct dl_phdr_info* info) {
+    const char* needles[] = {"SSL_write", "bad write retry", "SSL_write:", "ssl_write"};
+
+    for (int x = 0; x < info->dlpi_phnum; x++) {
+        const ElfW(Phdr)* ph_x = &info->dlpi_phdr[x];
+        if (ph_x->p_type != PT_LOAD || !(ph_x->p_flags & PF_X)) {
+            continue;
+        }
+        const uint8_t* rx_start = (const uint8_t*)(info->dlpi_addr + ph_x->p_vaddr);
+        size_t rx_len = ph_x->p_memsz;
+        if (rx_len < 64) {
+            continue;
+        }
+
+        for (int r_seg = 0; r_seg < info->dlpi_phnum; r_seg++) {
+            const ElfW(Phdr)* ph_r = &info->dlpi_phdr[r_seg];
+            if (ph_r->p_type != PT_LOAD || (ph_r->p_flags & PF_X) || !(ph_r->p_flags & PF_R)) {
+                continue;
+            }
+            const uint8_t* ro_start = (const uint8_t*)(info->dlpi_addr + ph_r->p_vaddr);
+            size_t ro_len = ph_r->p_memsz;
+            if (ro_len < 16) {
+                continue;
+            }
+
+            for (size_t n = 0; n < sizeof(needles) / sizeof(needles[0]); n++) {
+                const char* target_str = needles[n];
+                size_t target_len = strlen(target_str) + 1;
+                for (size_t r = 0; r + target_len <= ro_len; r++) {
+                    if (memcmp(ro_start + r, target_str, target_len) == 0) {
+                        uintptr_t str_va = (uintptr_t)(ro_start + r);
+                        uintptr_t fn = scan_exec_for_string_ref_arm64(rx_start, rx_len, str_va);
+                        if (fn != 0) {
+                            return fn;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
 static int phdr_scan_callback(struct dl_phdr_info* info, size_t size, void* data) {
-    if (!info || !info->dlpi_name) {
+    if (g_ssl_write_hooked || !info || !info->dlpi_name) {
         return 0;
     }
-    if (strstr(info->dlpi_name, "libflutter.so") == nullptr) {
+    if (strstr(info->dlpi_name, "libflutter.so") == nullptr &&
+        strstr(info->dlpi_name, "libcronet.so") == nullptr) {
         return 0;
     }
 
 #if defined(__aarch64__)
-    const uintptr_t flutter_offsets[] = { 0x853108ULL };
-    for (size_t i = 0; i < sizeof(flutter_offsets) / sizeof(flutter_offsets[0]); i++) {
-        uintptr_t off = flutter_offsets[i];
-        if (!is_offset_in_exec_segment(info, off)) {
-            LOGW("SSL_write debug: Offset 0x%lx not in exec segment of %s",
-                 (unsigned long)off, info->dlpi_name);
-            continue;
+    if (strstr(info->dlpi_name, "libflutter.so") != nullptr) {
+        const uintptr_t flutter_offsets[] = { 0x84d18cULL, 0x853110ULL };
+        for (size_t i = 0; i < sizeof(flutter_offsets) / sizeof(flutter_offsets[0]); i++) {
+            void* target = (void*)(info->dlpi_addr + flutter_offsets[i]);
+            if (DobbyHook(target, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
+                g_ssl_write_hooked = true;
+                return 1;
+            }
         }
-        void* target = (void*)(info->dlpi_addr + off);
-        int rc = DobbyHook(target, (void*)my_ssl_write, (void**)&orig_ssl_write);
-        if (rc == 0) {
+    }
+
+    uintptr_t fn = find_ssl_write_via_rodata_arm64(info);
+    if (fn != 0) {
+        if (DobbyHook((void*)fn, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
             g_ssl_write_hooked = true;
-            LOGI("SSL_write debug: Hooked libflutter.so SSL_write at offset 0x%lx (va=%p)",
-                 (unsigned long)off, target);
             return 1;
-        } else {
-            LOGW("SSL_write debug: DobbyHook failed at 0x%lx (va=%p) rc=%d",
-                 (unsigned long)off, target, rc);
         }
     }
 #endif
@@ -548,11 +614,8 @@ static void hook_ssl_write_in_lib(const char* libname) {
         if (!sym) {
             sym = xdl_sym(handle, "SSL_write", nullptr);
         }
-        if (sym) {
-            if (DobbyHook(sym, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
-                g_ssl_write_hooked = true;
-                LOGI("SSL_write debug: Hooked SSL_write in %s at %p", libname, sym);
-            }
+        if (sym && DobbyHook(sym, (void*)my_ssl_write, (void**)&orig_ssl_write) == 0) {
+            g_ssl_write_hooked = true;
         }
     }
 
@@ -561,24 +624,8 @@ static void hook_ssl_write_in_lib(const char* libname) {
         if (!sym_ex) {
             sym_ex = xdl_sym(handle, "SSL_write_ex", nullptr);
         }
-        if (sym_ex) {
-            if (DobbyHook(sym_ex, (void*)my_ssl_write_ex, (void**)&orig_ssl_write_ex) == 0) {
-                g_ssl_write_ex_hooked = true;
-                LOGI("SSL_write debug: Hooked SSL_write_ex in %s at %p", libname, sym_ex);
-            }
-        }
-    }
-
-    if (!g_bio_write_hooked) {
-        void* sym_bio = xdl_dsym(handle, "BIO_write", nullptr);
-        if (!sym_bio) {
-            sym_bio = xdl_sym(handle, "BIO_write", nullptr);
-        }
-        if (sym_bio) {
-            if (DobbyHook(sym_bio, (void*)my_bio_write, (void**)&orig_bio_write) == 0) {
-                g_bio_write_hooked = true;
-                LOGI("SSL_write debug: Hooked BIO_write in %s at %p", libname, sym_bio);
-            }
+        if (sym_ex && DobbyHook(sym_ex, (void*)my_ssl_write_ex, (void**)&orig_ssl_write_ex) == 0) {
+            g_ssl_write_ex_hooked = true;
         }
     }
 
@@ -586,16 +633,22 @@ static void hook_ssl_write_in_lib(const char* libname) {
 }
 
 static void try_hook_flutter_ssl() {
-    xdl_iterate_phdr(phdr_scan_callback, nullptr, XDL_DEFAULT);
+    if (!g_ssl_write_hooked) {
+        xdl_iterate_phdr(phdr_scan_callback, nullptr, XDL_DEFAULT);
+    }
 
-    const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so"};
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        hook_ssl_write_in_lib(candidates[i]);
+    if (!g_ssl_write_hooked) {
+        const char* candidates[] = {"libflutter.so", "libcronet.so", "libboringssl.so", "libssl.so"};
+        for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+            hook_ssl_write_in_lib(candidates[i]);
+            if (g_ssl_write_hooked) {
+                break;
+            }
+        }
     }
 
     if (!g_ssl_write_hooked && !g_ssl_logged_status) {
         g_ssl_logged_status = true;
-        LOGW("SSL_write debug: SSL_write not yet hooked in libflutter.so");
     }
 }
 
@@ -605,7 +658,6 @@ int my_sqlite3_bind_text(void* stmt, int idx, const char* val, int nBytes, void(
     ensure_uuid_loaded();
     if (g_custom_uuid[0] != '\0' && is_uuid_v4_like(val, nBytes)) {
         if (strncmp(val, g_custom_uuid, 36) != 0) {
-            LOGI("[sqlite3_bind_text] Replaced UUID at idx=%d", idx);
             return orig_sqlite3_bind_text(stmt, idx, g_custom_uuid, 36, (void(*)(void*))-1);
         }
     }
@@ -636,7 +688,6 @@ int my_sqlite3_bind_text16(void* stmt, int idx, const void* val, int nBytes, voi
                     spoof16[i] = (uint16_t)g_custom_uuid[i];
                 }
                 spoof16[36] = 0;
-                LOGI("[sqlite3_bind_text16] Replaced UUID at idx=%d", idx);
                 return orig_sqlite3_bind_text16(stmt, idx, spoof16, 72, (void(*)(void*))-1);
             }
         }
@@ -729,11 +780,13 @@ void* my_android_dlopen_ext(const char* filename, int flags, const void* extinfo
 }
 
 void install_hooks() {
-    if (load_custom_uuid()) {
-        LOGD("Loaded custom UUID for injection (len=36): %s", g_custom_uuid);
-    } else {
-        LOGW("No 36-char custom UUID found at init");
+    // अन्य सभी ऐप्स को स्थिर रखने के लिए नेटिव हुक्स केवल VSK ऐप पर ही लगेंगे
+    if (!is_target_vsk_process()) {
+        LOGD("Skipping native hooks for non-VSK process");
+        return;
     }
+
+    load_custom_uuid();
 
     void* dl_handle = xdl_open("libdl.so", XDL_DEFAULT);
     if (dl_handle) {
@@ -766,7 +819,7 @@ void install_hooks() {
     try_hook_flutter_ssl();
     hook_crypto_libs();
     hook_jni_byte_array_fns();
-    LOGD("36-byte UUID & libflutter 0x853108 SSL_write hooks initialized cleanly");
+    LOGD("36-byte UUID & combined native/crypto hooks initialized cleanly");
 }
 
 __attribute__((constructor)) void init_virtual_spoof() {
