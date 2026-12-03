@@ -16,7 +16,6 @@ import java.lang.reflect.Field;
 import black.android.app.BRActivity;
 import black.android.app.BRActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.fake.hook.FlutterSecureStorageHook;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.hook.VirtualKeyStoreHook;
@@ -48,19 +47,21 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public AppInstrumentation() {
     }
 
+    private void installVskHookIfTarget(Context context, String pkgName) {
+        if (VirtualKeyStoreHook.TARGET_PKG.equals(pkgName)) {
+            VirtualKeyStoreHook.install(context);
+        }
+    }
+
     @Override
     public void injectHook() {
         try {
             Instrumentation mInstrumentation = getCurrInstrumentation();
             if (mInstrumentation == this || checkInstrumentation(mInstrumentation)) {
-                VirtualKeyStoreHook.install(BlackBoxCore.getContext());
-                FlutterSecureStorageHook.hookContextSharedPrefs(BlackBoxCore.getContext());
                 return;
             }
             mBaseInstrumentation = mInstrumentation;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInstrumentation(this);
-            VirtualKeyStoreHook.install(BlackBoxCore.getContext());
-            FlutterSecureStorageHook.hookContextSharedPrefs(BlackBoxCore.getContext());
         } catch (Throwable e) {
             e.printStackTrace();
         }
@@ -111,8 +112,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     private void checkActivity(Activity activity) {
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
-        VirtualKeyStoreHook.install(activity);
-        FlutterSecureStorageHook.hookContextSharedPrefs(activity);
+        installVskHookIfTarget(activity, activity.getPackageName());
         HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkHCallback();
         HookManager.get().checkEnv(IActivityClientProxy.class);
@@ -120,19 +120,22 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         ActivityInfo info = BRActivity.get(activity).mActivityInfo();
         ContextCompat.fix(activity);
         ActivityCompat.fix(activity);
-        if (info.theme != 0) {
+        if (info != null && info.theme != 0) {
             activity.getTheme().applyStyle(info.theme, true);
         }
-        ActivityManagerCompat.setActivityOrientation(activity, info.screenOrientation);
+        if (info != null) {
+            ActivityManagerCompat.setActivityOrientation(activity, info.screenOrientation);
+        }
         BlackBoxShareAndExplorer.attachDefaultExplorer(activity);
     }
 
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
-        VirtualKeyStoreHook.install(context);
-        FlutterSecureStorageHook.hookContextSharedPrefs(context);
-        ContextCompat.fix(context);
+        if (context != null) {
+            installVskHookIfTarget(context, context.getPackageName());
+            ContextCompat.fix(context);
+        }
         return super.newApplication(cl, className, context);
     }
 
@@ -150,90 +153,16 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
-        VirtualKeyStoreHook.install(app);
-        FlutterSecureStorageHook.hookContextSharedPrefs(app);
+        if (app != null) {
+            installVskHookIfTarget(app, app.getPackageName());
+        }
         super.callApplicationOnCreate(app);
     }
 
     @Override
-    public Activity newActivity(ClassLoader cl, String className, Intent intent)
-            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
-        return super.newActivity(cl, className, intent);
-    }
-
-    @Override
-    public void callActivityOnDestroy(Activity activity) {
-        super.callActivityOnDestroy(activity);
-    }
-
-    @Override
-    public void callActivityOnPause(Activity activity) {
-        super.callActivityOnPause(activity);
-    }
-
-    @Override
-    public void callActivityOnRestart(Activity activity) {
-        super.callActivityOnRestart(activity);
-    }
-
-    @Override
-    public void callActivityOnResume(Activity activity) {
-        checkActivity(activity);
-        super.callActivityOnResume(activity);
-    }
-
-    @Override
-    public void callActivityOnStop(Activity activity) {
-        super.callActivityOnStop(activity);
-    }
-
-    @Override
-    public void callActivityOnNewIntent(Activity activity, Intent intent) {
-        super.callActivityOnNewIntent(activity, intent);
-    }
-
-    @Override
-    public void callActivityOnStart(Activity activity) {
-        super.callActivityOnStart(activity);
-    }
-
-    @Override
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) {
-        super.callActivityOnRestoreInstanceState(activity, savedInstanceState);
-    }
-
-    @Override
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState, PersistableBundle persistentState) {
-        super.callActivityOnRestoreInstanceState(activity, savedInstanceState, persistentState);
-    }
-
-    @Override
-    public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState) {
-        super.callActivityOnPostCreate(activity, savedInstanceState);
-    }
-
-    @Override
-    public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState, PersistableBundle persistentState) {
-        super.callActivityOnPostCreate(activity, savedInstanceState, persistentState);
-    }
-
-    @Override
-    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState) {
-        super.callActivityOnSaveInstanceState(activity, outState);
-    }
-
-    @Override
-    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState, PersistableBundle outPersistentState) {
-        super.callActivityOnSaveInstanceState(activity, outState, outPersistentState);
-    }
-
-    @Override
-    public void callActivityOnUserLeaving(Activity activity) {
-        super.callActivityOnUserLeaving(activity);
-    }
-
-    @Override
-    public void callActivityOnPictureInPictureRequested(Activity activity) {
-        super.callActivityOnPictureInPictureRequested(activity);
+    public ActivityResult execStartActivity(
+            Context who, IBinder contextThread, IBinder token, Activity target,
+            Intent intent, int requestCode, Bundle options) {
+        return super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
     }
 }
