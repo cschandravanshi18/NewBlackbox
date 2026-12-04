@@ -1,5 +1,4 @@
 package top.niunaijun.blackboxa.view.main
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
