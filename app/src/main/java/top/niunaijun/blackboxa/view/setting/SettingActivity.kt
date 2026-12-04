@@ -69,7 +69,7 @@ class SettingActivity : LoadingActivity() {
         }
         val textView = TextView(this).apply {
             text = summaryText
-            textIsSelectable = true
+            setTextIsSelectable(true)
             textSize = 13f
             setTextColor(0xFF111111.toInt())
         }
