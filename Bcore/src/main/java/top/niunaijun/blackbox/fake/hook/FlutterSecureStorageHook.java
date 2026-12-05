@@ -3,11 +3,6 @@ package top.niunaijun.blackbox.fake.hook;
 import android.content.Context;
 import top.niunaijun.blackbox.utils.Slog;
 
-/**
- * Complete replacement for FlutterSecureStorageHook.
- * Removes custom UUID byte rewriting and payload dump behavior while keeping
- * safe pass-through helper methods for callers.
- */
 public final class FlutterSecureStorageHook {
     public static final String TAG = "FlutterSecureStorageHook";
     private static volatile boolean sHooked = false;
@@ -24,6 +19,18 @@ public final class FlutterSecureStorageHook {
 
     public static String getCustomUuid() {
         return null;
+    }
+
+    public static String getKeySummaryForUi() {
+        return "Disabled";
+    }
+
+    public static String getKeySummaryForUi(Context context) {
+        return "Disabled";
+    }
+
+    public static String getKeySummaryForUi(Context context, String extraInfo) {
+        return "Disabled";
     }
 
     public static byte[] replaceUuidBytesIfNeeded(byte[] input) {
