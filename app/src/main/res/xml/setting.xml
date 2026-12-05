@@ -1,40 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
-        xmlns:app="http://schemas.android.com/apk/res-auto">
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <PreferenceCategory app:title="Device Identity (Host UID &amp; SSAID)">
 
+        <Preference
+            android:key="host_uid_info"
+            android:title="Host Device UID"
+            android:summary="Loading..." />
+
+        <Preference
+            android:key="host_ssaid_value"
+            android:title="Active SSAID (Shared to All Clones)"
+            android:summary="Tap to edit or reset to Host SSAID" />
+
+        <Preference
+            android:key="reset_host_ssaid"
+            android:title="Reset SSAID to Host Default"
+            android:summary="Restore original SSAID from main device" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Built-in Tools">
+
+        <Preference
+            android:key="open_secure_decryptor"
+            android:title="Secure Decryptor"
+            android:summary="Open built-in Keystore &amp; FlutterSecureStorage decryptor tool" />
+
+    </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/other">
 
         <Preference
-                android:key="gms_manager"
-                android:title="@string/gms_manager"
-                android:summary="@string/jump_gms"/>
-
-
+            android:key="gms_manager"
+            android:title="@string/gms_manager"
+            android:summary="@string/jump_gms" />
 
         <SwitchPreferenceCompat
-                app:key="root_hide"
-                app:title="@string/hide_root" />
+            app:key="root_hide"
+            app:title="@string/hide_root" />
 
         <SwitchPreferenceCompat
-                app:key="daemon_enable"
-                app:title="@string/daemon_enable" />
+            app:key="daemon_enable"
+            app:title="@string/daemon_enable" />
 
         <SwitchPreferenceCompat
-                app:key="use_vpn_network"
-                app:title="@string/use_vpn_network"
-                app:summary="@string/use_vpn_network_summary" />
+            app:key="use_vpn_network"
+            app:title="@string/use_vpn_network"
+            app:summary="@string/use_vpn_network_summary" />
 
         <SwitchPreferenceCompat
-                app:key="disable_flag_secure"
-                app:title="@string/disable_flag_secure"
-                app:summary="@string/disable_flag_secure_summary" />
-
-        <Preference
-                android:key="send_logs"
-                android:title="Send Logs"
-                android:summary="Upload debug logs to developer" />
+            app:key="disable_flag_secure"
+            app:title="@string/disable_flag_secure"
+            app:summary="@string/disable_flag_secure_summary" />
 
     </PreferenceCategory>
 
