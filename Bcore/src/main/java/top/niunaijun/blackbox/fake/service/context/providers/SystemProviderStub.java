@@ -61,16 +61,16 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                     }
                 }
 
-                String customUuid = CustomUuidHook.getSavedCustomUuid();
-                if (customUuid != null && !customUuid.isEmpty()) {
+                String activeSsaid = CustomUuidHook.getActiveSsaid(BlackBoxCore.getContext());
+                if (activeSsaid != null && !activeSsaid.isEmpty()) {
                     for (Object arg : args) {
                         if (arg instanceof String) {
-                            String s = ((String) arg).toLowerCase();
-                            if (Settings.Secure.ANDROID_ID.equalsIgnoreCase((String) arg) ||
-                                    s.contains("android_id") || s.contains("device_id")) {
+                            String s = (String) arg;
+                            if (Settings.Secure.ANDROID_ID.equalsIgnoreCase(s) ||
+                                    "android_id".equalsIgnoreCase(s)) {
                                 Bundle out = new Bundle();
-                                out.putString("value", customUuid);
-                                Slog.d(TAG, "Returning custom device UUID for " + arg + ": " + customUuid);
+                                out.putString("value", activeSsaid);
+                                Slog.d(TAG, "Returning unified SSAID for " + arg + ": " + activeSsaid);
                                 return out;
                             }
                         }
