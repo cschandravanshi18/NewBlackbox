@@ -5,7 +5,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.appcompat.app.AppCompatActivity
-import top.niunaijun.blackboxa.R
 
 class WelcomeActivity : AppCompatActivity() {
 
@@ -18,15 +17,13 @@ class WelcomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_welcome)
-        handler.postDelayed(launchRunnable, 600L)
+        handler.postDelayed(launchRunnable, 300L)
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent != null) {
-            setIntent(intent)
-        }
+        setIntent(intent)
+        navigateToMain(intent)
     }
 
     override fun onDestroy() {
@@ -35,6 +32,7 @@ class WelcomeActivity : AppCompatActivity() {
     }
 
     private fun navigateToMain(sourceIntent: Intent?) {
+        if (isFinishing || isDestroyed) return
         val nextIntent = Intent(this, MainActivity::class.java).apply {
             sourceIntent?.extras?.let { putExtras(it) }
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
