@@ -33,9 +33,9 @@ class AppsFragment : Fragment() {
     }
 
     private fun showFloatButton(show: Boolean) {
-        if (_binding == null) return
+        if (!isAdded || _binding == null) return
         try {
-            binding.fabAdd.visibility = if (show) View.VISIBLE else View.GONE
+            binding.recyclerView.visibility = View.VISIBLE
         } catch (_: Throwable) {
         }
     }
