@@ -10,7 +10,6 @@ import black.android.content.BRAttributionSource;
 import black.android.content.BRAttributionSourceState;
 import black.android.content.BRContentResolver;
 import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.fake.hook.FlutterSecureStorageHook;
 import top.niunaijun.blackbox.utils.Slog;
 
 public class ContextCompat {
@@ -34,8 +33,6 @@ public class ContextCompat {
                 Slog.w(TAG, "Context is null, skipping ContextCompat.fix");
                 return;
             }
-
-            FlutterSecureStorageHook.hookContextSharedPrefs(context);
 
             int deep = 0;
             while (context instanceof ContextWrapper) {
