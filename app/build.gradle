@@ -41,6 +41,10 @@ android {
     }
     buildFeatures {
         viewBinding true
+        compose true
+    }
+    composeOptions {
+        kotlinCompilerExtensionVersion '1.5.11'
     }
     kotlinOptions {
         jvmTarget = '21'
@@ -74,15 +78,23 @@ dependencies {
 
     implementation "androidx.preference:preference-ktx:1.1.1"
     
-    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.3.1"
-    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.3.1"
-    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.3.1"
+    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2"
+    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.6.2"
+    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.6.2"
 
-    
+    // Jetpack Compose & Material 3 (for Built-in Secure Decryptor)
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.ui
+    implementation libs.androidx.ui.graphics
+    implementation libs.androidx.ui.tooling.preview
+    implementation libs.androidx.material3
+    implementation libs.androidx.material.icons.extended
+    debugImplementation libs.androidx.ui.tooling
+
     implementation 'androidx.recyclerview:recyclerview:1.2.1'
     implementation 'com.gitee.cbfg5210:RVAdapter:0.3.7'
 
-    
     implementation 'com.github.Othershe:CornerLabelView:1.0.0'
     
 //    implementation 'com.github.nukc.stateview:kotlin:2.2.0'
@@ -95,11 +107,5 @@ dependencies {
     implementation 'com.afollestad.material-dialogs:core:3.3.0'
     implementation 'com.afollestad.material-dialogs:input:3.3.0'
 
-
-
-
-
-    
     implementation 'androidx.work:work-runtime:2.7.1'
-
 }
