@@ -12,12 +12,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -34,15 +31,17 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.WeakHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class BlackBoxShareAndExplorer {
 
     public static final String SHARE_FOLDER_NAME = "BlackBoxShare";
+    public static final String DIAGNOSTICS_SUBFOLDER = "Diagnostics";
     private static final WeakHashMap<Activity, Boolean> ATTACHED = new WeakHashMap<>();
 
     private BlackBoxShareAndExplorer() {
@@ -51,6 +50,10 @@ public final class BlackBoxShareAndExplorer {
     public static File getMainDeviceShareDir() {
         File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         return new File(downloads, SHARE_FOLDER_NAME);
+    }
+
+    public static File getDiagnosticsShareDir() {
+        return new File(getMainDeviceShareDir(), DIAGNOSTICS_SUBFOLDER);
     }
 
     public static String copyFileToMainShare(Context context, File srcFile, String customName) {
@@ -89,6 +92,91 @@ public final class BlackBoxShareAndExplorer {
         } catch (Exception e) {
             return "ERR: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
+    }
+
+    public static File saveDiagnosticFileToDiagnosticsDir(Context context, File srcFile, String teacherIdHint) {
+        if (srcFile == null || !srcFile.exists() || !srcFile.canRead()) {
+            return null;
+        }
+        try {
+            File diagDir = getDiagnosticsShareDir();
+            if (!diagDir.exists() && !diagDir.mkdirs()) {
+                return null;
+            }
+
+            String origName = srcFile.getName();
+            String ext = "txt";
+            int dotIdx = origName.lastIndexOf('.');
+            if (dotIdx > 0 && dotIdx < origName.length() - 1) {
+                ext = origName.substring(dotIdx + 1).replaceAll("[^a-zA-Z0-9]", "");
+                if (ext.isEmpty()) ext = "txt";
+            }
+
+            String teacherId = extractTeacherId(teacherIdHint, origName, srcFile);
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            String baseName = "vsk_diagnostic_" + teacherId + "_" + stamp;
+            File dstFile = new File(diagDir, baseName + "." + ext);
+            int counter = 1;
+            while (dstFile.exists()) {
+                dstFile = new File(diagDir, baseName + "_" + counter + "." + ext);
+                counter++;
+            }
+
+            try (InputStream in = new FileInputStream(srcFile);
+                 OutputStream out = new FileOutputStream(dstFile, false)) {
+                byte[] buf = new byte[8192];
+                int len;
+                while ((len = in.read(buf)) != -1) {
+                    out.write(buf, 0, len);
+                }
+                out.flush();
+            }
+
+            if (context != null) {
+                MediaScannerConnection.scanFile(
+                        context.getApplicationContext(),
+                        new String[]{dstFile.getAbsolutePath()},
+                        null,
+                        null
+                );
+            }
+            return dstFile.exists() ? dstFile : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String extractTeacherId(String hint, String fileName, File srcFile) {
+        if (hint != null) {
+            String clean = hint.replaceAll("[^0-9]", "");
+            if (clean.length() >= 6) {
+                return clean;
+            }
+        }
+        Pattern p = Pattern.compile("(\\d{8,14})");
+        if (fileName != null) {
+            Matcher m = p.matcher(fileName);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        try (InputStream in = new FileInputStream(srcFile)) {
+            byte[] buf = new byte[4096];
+            int r = in.read(buf);
+            if (r > 0) {
+                String head = new String(buf, 0, r, StandardCharsets.UTF_8);
+                Matcher m2 = Pattern.compile("(?:teacher[_a-zA-Z]*|082\\d{7,9})[^0-9]*(\\d{8,14})").matcher(head);
+                if (m2.find()) {
+                    return m2.group(1);
+                }
+                Matcher m3 = Pattern.compile("\\b(082\\d{7,9})\\b").matcher(head);
+                if (m3.find()) {
+                    return m3.group(1);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "unknown";
     }
 
     public static String replaceFileFromMainShare(Context context, File targetFile, File replacementFile) {
@@ -153,13 +241,13 @@ public final class BlackBoxShareAndExplorer {
                 formattedJson = obj.toString(2);
             }
 
-            File shareDir = getMainDeviceShareDir();
-            if (!shareDir.exists() && !shareDir.mkdirs()) {
-                return "ERR: Cannot create Download/" + SHARE_FOLDER_NAME;
+            File diagDir = getDiagnosticsShareDir();
+            if (!diagDir.exists() && !diagDir.mkdirs()) {
+                return "ERR: Cannot create Download/" + SHARE_FOLDER_NAME + "/" + DIAGNOSTICS_SUBFOLDER;
             }
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            String safePrefix = (prefix == null || prefix.trim().isEmpty()) ? "diag" : prefix.trim();
-            File dstFile = new File(shareDir, safePrefix + "_" + stamp + ".json");
+            String safePrefix = (prefix == null || prefix.trim().isEmpty()) ? "vsk_diagnostic" : prefix.trim();
+            File dstFile = new File(diagDir, safePrefix + "_" + stamp + ".json");
 
             try (OutputStream out = new FileOutputStream(dstFile, false)) {
                 out.write(formattedJson.getBytes(StandardCharsets.UTF_8));
@@ -205,7 +293,7 @@ public final class BlackBoxShareAndExplorer {
             btn.setTextSize(11f);
             btn.setTextColor(Color.WHITE);
             btn.setAllCaps(false);
-            btn.setPadding(20, 10, 20, 10);
+            btn.setPadding(24, 8, 24, 8);
 
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(0xCC1E293B);
@@ -217,8 +305,8 @@ public final class BlackBoxShareAndExplorer {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            params.gravity = Gravity.BOTTOM | Gravity.END;
-            params.setMargins(16, 16, 16, 120);
+            params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            params.setMargins(16, 48, 16, 16);
 
             btn.setOnClickListener(v -> showRootChooser(activity));
             ((FrameLayout) root).addView(btn, params);
@@ -234,6 +322,7 @@ public final class BlackBoxShareAndExplorer {
         File sharedPrefsDir = dataDir != null ? new File(dataDir, "shared_prefs") : null;
         File databasesDir = dataDir != null ? new File(dataDir, "databases") : null;
         File shareDir = getMainDeviceShareDir();
+        File diagDir = getDiagnosticsShareDir();
 
         final List<File> targets = new ArrayList<>();
         final List<String> labels = new ArrayList<>();
@@ -244,6 +333,7 @@ public final class BlackBoxShareAndExplorer {
         addTargetIfPresent(targets, labels, "files", filesDir);
         addTargetIfPresent(targets, labels, "cache", cacheDir);
         addTargetIfPresent(targets, labels, "Download/" + SHARE_FOLDER_NAME, shareDir);
+        addTargetIfPresent(targets, labels, "Download/" + SHARE_FOLDER_NAME + "/" + DIAGNOSTICS_SUBFOLDER, diagDir);
 
         new AlertDialog.Builder(activity)
                 .setTitle("BlackBox Explorer")
@@ -290,7 +380,7 @@ public final class BlackBoxShareAndExplorer {
             String flag = f.isDirectory()
                     ? "[DIR " + (f.canRead() ? "r" : "-") + (f.canWrite() ? "w" : "-") + "]"
                     : "[" + f.length() + "B " + (f.canWrite() ? "w" : "ro") + "]";
-            names.add(f.getName() + "  " + flag);
+            names.add(f.getName() + " " + flag);
         }
 
         new AlertDialog.Builder(activity)

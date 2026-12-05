@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.os.PersistableBundle;
 import android.util.Log;
 
@@ -16,13 +15,12 @@ import java.lang.reflect.Field;
 import black.android.app.BRActivity;
 import black.android.app.BRActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.fake.hook.FlutterSecureStorageHook;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
-import top.niunaijun.blackbox.fake.hook.VirtualKeyStoreHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.fake.service.ILocationManagerProxy;
+import top.niunaijun.blackbox.utils.CustomUuidHook;
 import top.niunaijun.blackbox.utils.HackAppUtils;
 import top.niunaijun.blackbox.utils.compat.ActivityCompat;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
@@ -31,7 +29,6 @@ import top.niunaijun.blackbox.utils.compat.ContextCompat;
 public final class AppInstrumentation extends BaseInstrumentationDelegate implements IInjectHook {
 
     private static final String TAG = AppInstrumentation.class.getSimpleName();
-
     private static AppInstrumentation sAppInstrumentation;
 
     public static AppInstrumentation get() {
@@ -53,14 +50,12 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         try {
             Instrumentation mInstrumentation = getCurrInstrumentation();
             if (mInstrumentation == this || checkInstrumentation(mInstrumentation)) {
-                VirtualKeyStoreHook.install(BlackBoxCore.getContext());
-                FlutterSecureStorageHook.hookContextSharedPrefs(BlackBoxCore.getContext());
+                CustomUuidHook.install(BlackBoxCore.getContext());
                 return;
             }
             mBaseInstrumentation = mInstrumentation;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInstrumentation(this);
-            VirtualKeyStoreHook.install(BlackBoxCore.getContext());
-            FlutterSecureStorageHook.hookContextSharedPrefs(BlackBoxCore.getContext());
+            CustomUuidHook.install(BlackBoxCore.getContext());
         } catch (Throwable e) {
             e.printStackTrace();
         }
@@ -111,8 +106,6 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     private void checkActivity(Activity activity) {
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
-        VirtualKeyStoreHook.install(activity);
-        FlutterSecureStorageHook.hookContextSharedPrefs(activity);
         HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkHCallback();
         HookManager.get().checkEnv(IActivityClientProxy.class);
@@ -130,8 +123,6 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
-        VirtualKeyStoreHook.install(context);
-        FlutterSecureStorageHook.hookContextSharedPrefs(context);
         ContextCompat.fix(context);
         return super.newApplication(cl, className, context);
     }
@@ -150,8 +141,6 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
-        VirtualKeyStoreHook.install(app);
-        FlutterSecureStorageHook.hookContextSharedPrefs(app);
         super.callApplicationOnCreate(app);
     }
 
