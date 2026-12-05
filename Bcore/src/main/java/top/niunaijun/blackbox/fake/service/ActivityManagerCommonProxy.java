@@ -10,21 +10,22 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.delegate.BlackBoxShareAndExplorer;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.provider.FileProviderHandler;
@@ -40,7 +41,16 @@ public class ActivityManagerCommonProxy {
     public static final String TAG = "CommonStub";
 
     private static File resolveVirtualShareFile(Uri uri) {
-        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) {
+        if (uri == null) {
+            return null;
+        }
+        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+            File f = new File(uri.getPath());
+            if (f.exists() && f.isFile() && f.canRead()) {
+                return f;
+            }
+        }
+        if (!"content".equalsIgnoreCase(uri.getScheme())) {
             return null;
         }
         String encodedPath = uri.getEncodedPath();
@@ -50,53 +60,158 @@ public class ActivityManagerCommonProxy {
         String cleanRel = encodedPath.startsWith("/") ? encodedPath.substring(1) : encodedPath;
         int slashIdx = cleanRel.indexOf('/');
         String subPath = (slashIdx >= 0) ? Uri.decode(cleanRel.substring(slashIdx + 1)) : Uri.decode(cleanRel);
+        String fullRel = Uri.decode(cleanRel);
 
         int userId = BActivityThread.getUserId();
         if (userId < 0) {
             userId = 0;
         }
+        String appPkg = BActivityThread.getAppPackageName();
+        if (appPkg == null || appPkg.isEmpty()) {
+            appPkg = "com.vsk_teacher_attendance";
+        }
+        String hostPkg = BlackBoxCore.getHostPkg();
+        if (hostPkg == null || hostPkg.isEmpty()) {
+            hostPkg = "top.niunaijun.blackbox";
+        }
 
-        File[] candidates = new File[] {
-            new File("/data/user/0/top.niunaijun.blackbox/blackbox/data/user/" + userId + "/com.vsk_teacher_attendance/" + subPath),
-            new File("/data/user/0/top.niunaijun.blackbox/blackbox/data/user/0/com.vsk_teacher_attendance/" + subPath),
-            new File("/data/data/com.vsk_teacher_attendance/" + subPath)
+        File[] candidates = new File[]{
+                new File("/data/user/0/" + hostPkg + "/blackbox/data/user/" + userId + "/" + appPkg + "/" + subPath),
+                new File("/data/user/0/" + hostPkg + "/blackbox/data/user/" + userId + "/" + appPkg + "/cache/" + subPath),
+                new File("/data/user/0/" + hostPkg + "/blackbox/data/user/" + userId + "/" + appPkg + "/files/" + subPath),
+                new File("/data/user/0/" + hostPkg + "/blackbox/data/user/0/" + appPkg + "/" + subPath),
+                new File("/data/user/0/" + hostPkg + "/blackbox/data/user/0/" + appPkg + "/" + fullRel),
+                new File("/data/data/" + appPkg + "/" + subPath),
+                new File("/data/data/" + appPkg + "/cache/" + subPath)
         };
         for (File f : candidates) {
             if (f != null && f.exists() && f.isFile() && f.canRead()) {
                 return f;
             }
         }
+
+        try {
+            Context ctx = BActivityThread.getApplication();
+            if (ctx != null) {
+                try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+                    if (in != null) {
+                        String fallbackName = uri.getLastPathSegment();
+                        if (fallbackName == null || fallbackName.trim().isEmpty()) {
+                            fallbackName = "vsk_diag_export.txt";
+                        } else {
+                            fallbackName = new File(fallbackName).getName();
+                        }
+                        File tmp = new File(ctx.getCacheDir(), fallbackName);
+                        try (OutputStream out = new FileOutputStream(tmp, false)) {
+                            byte[] buf = new byte[4096];
+                            int len;
+                            while ((len = in.read(buf)) > 0) {
+                                out.write(buf, 0, len);
+                            }
+                            out.flush();
+                        }
+                        if (tmp.exists() && tmp.length() > 0) {
+                            return tmp;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return null;
     }
 
-    private static File copyToSharedTemp(File srcFile) {
-        if (srcFile == null || !srcFile.exists()) {
-            return null;
+    private static boolean isDiagnosticOrVskShare(Intent intent, Uri uri) {
+        String pkg = BActivityThread.getAppPackageName();
+        if ("com.vsk_teacher_attendance".equals(pkg)) {
+            return true;
+        }
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String path = (uri != null) ? uri.toString().toLowerCase() : "";
+        return (subject != null && subject.toLowerCase().contains("diagnostic")) ||
+                (text != null && text.toLowerCase().contains("diagnostic")) ||
+                path.contains("diagnostic") ||
+                path.contains("vsk");
+    }
+
+    private static boolean handleDirectDiagnosticSave(Intent intent) {
+        if (intent == null) {
+            return false;
         }
         try {
-            File outDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "BlackBoxShare");
-            if (!outDir.exists() && !outDir.mkdirs()) {
-                Context ctx = BActivityThread.getApplication();
-                outDir = (ctx != null) ? ctx.getExternalCacheDir() : null;
+            Intent target = Intent.ACTION_CHOOSER.equals(intent.getAction())
+                    ? intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                    : intent;
+            if (target == null) {
+                return false;
             }
-            if (outDir == null) {
-                return null;
+            String action = target.getAction();
+            if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                return false;
             }
-            File dstFile = new File(outDir, srcFile.getName());
-            try (InputStream in = new FileInputStream(srcFile);
-                 OutputStream out = new FileOutputStream(dstFile)) {
-                byte[] buf = new byte[4096];
-                int len;
-                while ((len = in.read(buf)) > 0) {
-                    out.write(buf, 0, len);
+
+            ArrayList<Uri> uris = new ArrayList<>();
+            Uri single = target.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (single != null) {
+                uris.add(single);
+            }
+            ArrayList<Uri> multi = target.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (multi != null) {
+                uris.addAll(multi);
+            }
+            if (uris.isEmpty() && target.getClipData() != null) {
+                ClipData cd = target.getClipData();
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    Uri u = cd.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
                 }
-                out.flush();
             }
-            return dstFile.exists() ? dstFile : null;
+
+            if (uris.isEmpty()) {
+                return false;
+            }
+
+            Uri firstUri = uris.get(0);
+            if (!isDiagnosticOrVskShare(target, firstUri)) {
+                return false;
+            }
+
+            Context ctx = BActivityThread.getApplication();
+            if (ctx == null) {
+                ctx = BlackBoxCore.getContext();
+            }
+            String hint = target.getStringExtra(Intent.EXTRA_TEXT);
+            if (hint == null) {
+                hint = target.getStringExtra(Intent.EXTRA_SUBJECT);
+            }
+
+            File savedFile = null;
+            for (Uri u : uris) {
+                File src = resolveVirtualShareFile(u);
+                if (src != null) {
+                    File saved = BlackBoxShareAndExplorer.saveDiagnosticFileToDiagnosticsDir(ctx, src, hint);
+                    if (saved != null) {
+                        savedFile = saved;
+                    }
+                }
+            }
+
+            if (savedFile != null) {
+                final String msg = "Saved diagnostic: Download/BlackBoxShare/Diagnostics/" + savedFile.getName();
+                final Context toastCtx = ctx;
+                Slog.i(TAG, msg);
+                if (toastCtx != null) {
+                    new Handler(Looper.getMainLooper()).post(() ->
+                            Toast.makeText(toastCtx, msg, Toast.LENGTH_LONG).show()
+                    );
+                }
+                return true;
+            }
         } catch (Throwable t) {
-            Slog.w(TAG, "copyToSharedTemp failed: " + t.getMessage());
-            return null;
+            Slog.w(TAG, "handleDirectDiagnosticSave error: " + t.getMessage());
         }
+        return false;
     }
 
     private static Uri convertShareUri(Uri uri) {
@@ -105,16 +220,25 @@ public class ActivityManagerCommonProxy {
         }
         try {
             File virtualFile = resolveVirtualShareFile(uri);
-            File copied = copyToSharedTemp(virtualFile);
-            if (copied != null) {
-                try {
-                    Uri converted = FileProviderHandler.convertFileUri(BActivityThread.getApplication(), Uri.fromFile(copied));
-                    if (converted != null) {
-                        return converted;
+            if (virtualFile != null) {
+                String res = BlackBoxShareAndExplorer.copyFileToMainShare(
+                        BActivityThread.getApplication(),
+                        virtualFile,
+                        virtualFile.getName()
+                );
+                if (res != null && res.startsWith("SHARED_OK:")) {
+                    File copied = new File(BlackBoxShareAndExplorer.getMainDeviceShareDir(), virtualFile.getName());
+                    if (copied.exists()) {
+                        try {
+                            Uri converted = FileProviderHandler.convertFileUri(BActivityThread.getApplication(), Uri.fromFile(copied));
+                            if (converted != null) {
+                                return converted;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return Uri.fromFile(copied);
                     }
-                } catch (Throwable ignored) {
                 }
-                return Uri.fromFile(copied);
             }
         } catch (Throwable ignored) {
         }
@@ -183,6 +307,10 @@ public class ActivityManagerCommonProxy {
                 return method.invoke(who, args);
             }
 
+            if (handleDirectDiagnosticSave(intent)) {
+                return 0;
+            }
+
             prepareShareIntent(intent);
 
             if ("android.content.pm.action.REQUEST_PERMISSIONS".equals(intent.getAction())) {
@@ -221,7 +349,6 @@ public class ActivityManagerCommonProxy {
                                         onActResult.setAccessible(true);
                                         onActResult.invoke(activity, requestCode, Activity.RESULT_OK, resultIntent);
                                         handledByActivityResult = true;
-                                        Slog.d(TAG, "Dispatched GRANTED permissions via onActivityResult (requestCode=" + requestCode + ")");
                                     }
                                 } catch (Throwable t) {
                                     Slog.w(TAG, "onActivityResult dispatch failed", t);
@@ -232,7 +359,6 @@ public class ActivityManagerCommonProxy {
                                     if (onReqPerm != null) {
                                         onReqPerm.setAccessible(true);
                                         onReqPerm.invoke(activity, requestCode, permissions, grantResults);
-                                        Slog.d(TAG, "Dispatched GRANTED permissions via onRequestPermissionsResult (requestCode=" + requestCode + ")");
                                     }
                                 } catch (Throwable t) {
                                     if (!handledByActivityResult) {
@@ -330,12 +456,7 @@ public class ActivityManagerCommonProxy {
         }
 
         private Intent getIntent(Object[] args) {
-            int index;
-            if (BuildCompat.isR()) {
-                index = 3;
-            } else {
-                index = 2;
-            }
+            int index = BuildCompat.isR() ? 3 : 2;
             if (args != null && index < args.length && Array.get(args, index) instanceof Intent) {
                 return (Intent) Array.get(args, index);
             }
@@ -372,10 +493,7 @@ public class ActivityManagerCommonProxy {
         }
 
         public int getIntents() {
-            if (BuildCompat.isR()) {
-                return 3;
-            }
-            return 2;
+            return BuildCompat.isR() ? 3 : 2;
         }
     }
 
