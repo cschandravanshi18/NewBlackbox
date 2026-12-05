@@ -150,15 +150,15 @@ class MainActivity : LoadingActivity() {
             viewBinding.toolbarLayout.toolbar.setOnClickListener {
                 try {
                     MaterialDialog(this).show {
-                        title(res = R.string.user_remark)
+                        title(res = R.string.userRemark)
                         input(
-                            hintRes = R.string.user_remark,
+                            hintRes = R.string.userRemark,
                             prefill = AppManager.mRemarkSharedPreferences.getString("Remark$currentUser", "User $currentUser")
                         ) { _, input ->
                             try {
-                                AppManager.mRemarkSharedPreferences.edit {
-                                    putString("Remark$currentUser", input.toString())
-                                }
+                                AppManager.mRemarkSharedPreferences.edit()
+                                    .putString("Remark$currentUser", input.toString())
+                                    .apply()
                                 updateUserRemark(currentUser)
                             } catch (e: Exception) {
                                 Log.e(TAG, "Error saving user remark: ${e.message}")
@@ -302,7 +302,7 @@ class MainActivity : LoadingActivity() {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ALEX5402/NewBlackbox")))
                 }
                 R.id.main_setting -> {
-                    SettingActivity.start(this)
+                    startActivity(Intent(this, SettingActivity::class.java))
                 }
                 R.id.main_tg -> {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/newblackboxa")))
