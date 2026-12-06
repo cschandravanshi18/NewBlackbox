@@ -15,7 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.databinding.ActivityListBinding
@@ -24,9 +24,16 @@ class ListActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityListBinding
     private var userId: Int = 0
-    private val allHostApps = mutableListOf<ApplicationInfo>()
-    private val displayedApps = mutableListOf<ApplicationInfo>()
+    private val allHostApps = mutableListOf<AppItem>()
+    private val displayedApps = mutableListOf<AppItem>()
     private lateinit var adapter: HostAppsAdapter
+
+    private data class AppItem(
+        val label: String,
+        val packageName: String,
+        val sourceDir: String,
+        val appInfo: ApplicationInfo
+    )
 
     private val apkFilePicker =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -52,14 +59,14 @@ class ListActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         supportActionBar?.title = getString(R.string.installed_app)
 
-        adapter = HostAppsAdapter(displayedApps) { appInfo ->
-            selectHostApp(appInfo)
+        adapter = HostAppsAdapter(displayedApps) { item ->
+            selectHostApp(item)
         }
-        binding.recyclerView.layoutManager = LinearLayoutManager(this)
+        binding.recyclerView.layoutManager = GridLayoutManager(this, 4)
         binding.recyclerView.adapter = adapter
 
         setupSearchView()
-        loadHostInstalledApps()
+        loadHostInstalledAppsAsync()
     }
 
     private fun setupSearchView() {
@@ -90,15 +97,9 @@ class ListActivity : AppCompatActivity() {
         if (q.isEmpty()) {
             displayedApps.addAll(allHostApps)
         } else {
-            val pm = packageManager
-            allHostApps.forEach { info ->
-                val label = try {
-                    info.loadLabel(pm)?.toString()?.lowercase() ?: ""
-                } catch (_: Throwable) {
-                    ""
-                }
-                if (label.contains(q) || info.packageName.lowercase().contains(q)) {
-                    displayedApps.add(info)
+            allHostApps.forEach { item ->
+                if (item.label.lowercase().contains(q) || item.packageName.lowercase().contains(q)) {
+                    displayedApps.add(item)
                 }
             }
         }
@@ -106,41 +107,59 @@ class ListActivity : AppCompatActivity() {
         updateEmptyState()
     }
 
-    private fun loadHostInstalledApps() {
+    private fun loadHostInstalledAppsAsync() {
         try {
-            val pm = packageManager
-            val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.GET_META_DATA
-            } else {
-                @Suppress("DEPRECATION")
-                PackageManager.GET_UNINSTALLED_PACKAGES or PackageManager.GET_META_DATA
-            }
+            binding.stateView.showLoading()
+        } catch (_: Throwable) {
+        }
 
-            val rawList = pm.getInstalledApplications(flags)
-            val filtered = rawList.filter { info ->
-                info.packageName != packageName &&
-                    !info.packageName.startsWith("com.android.providers.") &&
-                    !info.packageName.startsWith("com.android.internal.") &&
-                    info.sourceDir != null &&
-                    info.sourceDir.isNotEmpty()
-            }.sortedBy { info ->
-                try {
-                    info.loadLabel(pm)?.toString()?.lowercase() ?: info.packageName.lowercase()
-                } catch (_: Throwable) {
-                    info.packageName.lowercase()
+        Thread {
+            try {
+                val pm = packageManager
+                val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                    PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.GET_META_DATA
+                } else {
+                    @Suppress("DEPRECATION")
+                    PackageManager.GET_UNINSTALLED_PACKAGES or PackageManager.GET_META_DATA
+                }
+
+                val rawList = pm.getInstalledApplications(flags)
+                val items = rawList.filter { info ->
+                    info.packageName != packageName &&
+                        !info.packageName.startsWith("com.android.providers.") &&
+                        !info.packageName.startsWith("com.android.internal.") &&
+                        !info.sourceDir.isNullOrEmpty()
+                }.map { info ->
+                    val label = try {
+                        info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: info.packageName
+                    } catch (_: Throwable) {
+                        info.packageName
+                    }
+                    AppItem(
+                        label = label,
+                        packageName = info.packageName,
+                        sourceDir = info.sourceDir,
+                        appInfo = info
+                    )
+                }.sortedBy { it.label.lowercase() }
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    allHostApps.clear()
+                    allHostApps.addAll(items)
+                    displayedApps.clear()
+                    displayedApps.addAll(items)
+                    adapter.notifyDataSetChanged()
+                    updateEmptyState()
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, "Failed to load installed apps: ${e.message}", Toast.LENGTH_LONG).show()
+                    updateEmptyState()
                 }
             }
-
-            allHostApps.clear()
-            allHostApps.addAll(filtered)
-            displayedApps.clear()
-            displayedApps.addAll(filtered)
-            adapter.notifyDataSetChanged()
-            updateEmptyState()
-        } catch (e: Throwable) {
-            Toast.makeText(this, "Failed to load installed apps: ${e.message}", Toast.LENGTH_LONG).show()
-            updateEmptyState()
-        }
+        }.start()
     }
 
     private fun updateEmptyState() {
@@ -154,16 +173,11 @@ class ListActivity : AppCompatActivity() {
         }
     }
 
-    private fun selectHostApp(appInfo: ApplicationInfo) {
-        val apkPath = appInfo.sourceDir
-        if (apkPath.isNullOrEmpty()) {
-            Toast.makeText(this, "APK path not found for ${appInfo.packageName}", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun selectHostApp(item: AppItem) {
         val resultIntent = Intent().apply {
             putExtra("userID", userId)
-            putExtra("source", apkPath)
-            putExtra("packageName", appInfo.packageName)
+            putExtra("source", item.sourceDir)
+            putExtra("packageName", item.packageName)
         }
         setResult(RESULT_OK, resultIntent)
         finish()
@@ -203,14 +217,13 @@ class ListActivity : AppCompatActivity() {
     }
 
     private class HostAppsAdapter(
-        private val items: List<ApplicationInfo>,
-        private val onClick: (ApplicationInfo) -> Unit
+        private val items: List<AppItem>,
+        private val onClick: (AppItem) -> Unit
     ) : RecyclerView.Adapter<HostAppsAdapter.HostAppVH>() {
 
         class HostAppVH(view: View) : RecyclerView.ViewHolder(view) {
             val icon: ImageView = view.findViewById(R.id.icon)
             val name: TextView = view.findViewById(R.id.name)
-            val pkg: TextView = view.findViewById(R.id.packageName)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): HostAppVH {
@@ -219,19 +232,14 @@ class ListActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: HostAppVH, position: Int) {
-            val info = items[position]
+            val item = items[position]
             val pm = holder.itemView.context.packageManager
             try {
-                holder.icon.setImageDrawable(info.loadIcon(pm))
+                holder.icon.setImageDrawable(item.appInfo.loadIcon(pm))
             } catch (_: Throwable) {
             }
-            holder.name.text = try {
-                info.loadLabel(pm)?.toString() ?: info.packageName
-            } catch (_: Throwable) {
-                info.packageName
-            }
-            holder.pkg.text = info.packageName
-            holder.itemView.setOnClickListener { onClick(info) }
+            holder.name.text = item.label
+            holder.itemView.setOnClickListener { onClick(item) }
         }
 
         override fun getItemCount(): Int = items.size
