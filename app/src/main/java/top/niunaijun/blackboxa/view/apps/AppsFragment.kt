@@ -80,7 +80,7 @@ class AppsFragment : Fragment() {
         }
     }
 
-    private fun resolveApkPath(source: String): File? {
+    private fun resolveApkFile(source: String): File? {
         try {
             if (source.startsWith("content://") || source.startsWith("file://")) {
                 val uri = Uri.parse(source)
@@ -124,7 +124,7 @@ class AppsFragment : Fragment() {
         Toast.makeText(requireContext(), "Installing app...", Toast.LENGTH_SHORT).show()
         Thread {
             try {
-                val apkFile = resolveApkPath(source)
+                val apkFile: File? = resolveApkFile(source)
                 if (apkFile == null) {
                     activity?.runOnUiThread {
                         if (isAdded) {
@@ -138,7 +138,8 @@ class AppsFragment : Fragment() {
                     return@Thread
                 }
 
-                val result = BlackBoxCore.get().installPackageAsUser(apkFile.absolutePath, userID)
+                // IMPORTANT: Pass java.io.File (NOT String) so Kotlin calls installPackageAsUser(File, int)
+                val result = BlackBoxCore.get().installPackageAsUser(apkFile, userID)
                 activity?.runOnUiThread {
                     if (!isAdded) return@runOnUiThread
                     if (result.success) {
