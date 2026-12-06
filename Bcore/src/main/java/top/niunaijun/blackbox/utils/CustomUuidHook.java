@@ -141,7 +141,7 @@ public final class CustomUuidHook {
 
     private static File[] getCandidateFiles(String fileName, Context context) {
         File ctxDir = (context != null) ? context.getFilesDir() : sHostFilesDir;
-        String hostPkg = "top.niunaijun.blackbox";
+        String hostPkg = "com.magicbox.app";
         try {
             if (BlackBoxCore.getHostPkg() != null && !BlackBoxCore.getHostPkg().isEmpty()) {
                 hostPkg = BlackBoxCore.getHostPkg();
