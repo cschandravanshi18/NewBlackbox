@@ -273,9 +273,9 @@ class MainActivity : LoadingActivity() {
             try {
                 if (it.resultCode == RESULT_OK) {
                     it.data?.let { data ->
-                        val userId = data.getIntExtra("userID", 0)
-                        val source = data.getStringExtra("source")
-                        if (source != null && userId in fragmentList.indices) {
+                        val userId = data.getIntExtra("userID", currentUser)
+                        val source = data.getStringExtra("source") ?: data.dataString
+                        if (!source.isNullOrEmpty() && userId in fragmentList.indices) {
                             fragmentList[userId].installApk(source)
                         }
                     }
