@@ -64,7 +64,11 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
 
         findPreference<Preference>("gms_manager")?.setOnPreferenceClickListener {
-            GmsManagerActivity.start(ctx)
+            try {
+                startActivity(Intent(ctx, GmsManagerActivity::class.java))
+            } catch (e: Throwable) {
+                Toast.makeText(ctx, "GMS Manager error: ${e.message}", Toast.LENGTH_LONG).show()
+            }
             true
         }
 
