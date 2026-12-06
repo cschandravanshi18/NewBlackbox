@@ -72,7 +72,7 @@ public class ActivityManagerCommonProxy {
         }
         String hostPkg = BlackBoxCore.getHostPkg();
         if (hostPkg == null || hostPkg.isEmpty()) {
-            hostPkg = "top.niunaijun.blackbox";
+            hostPkg = "com.magicbox.app";
         }
 
         File[] candidates = new File[]{
