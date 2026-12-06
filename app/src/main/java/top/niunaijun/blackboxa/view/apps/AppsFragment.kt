@@ -1,16 +1,25 @@
 package top.niunaijun.blackboxa.view.apps
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.databinding.FragmentAppsBinding
 import top.niunaijun.blackboxa.view.main.MainActivity
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 
 class AppsFragment : Fragment() {
 
@@ -19,6 +28,9 @@ class AppsFragment : Fragment() {
 
     var userID: Int = 0
         private set
+
+    private val installedList = mutableListOf<ApplicationInfo>()
+    private lateinit var adapter: InstalledAppsAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,15 +48,23 @@ class AppsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        adapter = InstalledAppsAdapter(installedList) { appInfo ->
+            launchVirtualApp(appInfo.packageName)
+        }
         binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
+        binding.recyclerView.adapter = adapter
         refreshAppsList()
     }
 
     fun refreshAppsList() {
         if (!isAdded || _binding == null) return
         try {
-            val installed = BlackBoxCore.getBPackageManager().getInstalledApplications(0, userID)
-            if (installed.isEmpty()) {
+            val apps = BlackBoxCore.getBPackageManager().getInstalledApplications(0, userID)
+            installedList.clear()
+            installedList.addAll(apps)
+            adapter.notifyDataSetChanged()
+
+            if (installedList.isEmpty()) {
                 binding.stateView.showEmpty()
             } else {
                 binding.stateView.showContent()
@@ -57,10 +77,59 @@ class AppsFragment : Fragment() {
         }
     }
 
+    private fun resolveApkPath(source: String): File? {
+        try {
+            if (source.startsWith("content://") || source.startsWith("file://")) {
+                val uri = Uri.parse(source)
+                if ("file".equals(uri.scheme, ignoreCase = true) && uri.path != null) {
+                    val f = File(uri.path!!)
+                    if (f.exists() && f.length() > 0) return f
+                }
+                val ctx = requireContext()
+                val outDir = File(ctx.cacheDir, "apk_imports")
+                if (!outDir.exists()) outDir.mkdirs()
+                val outFile = File(outDir, "import_${System.currentTimeMillis()}.apk")
+                val input: InputStream? = ctx.contentResolver.openInputStream(uri)
+                if (input != null) {
+                    input.use { ins ->
+                        FileOutputStream(outFile, false).use { outs ->
+                            val buf = ByteArray(8192)
+                            var len: Int
+                            while (ins.read(buf).also { len = it } != -1) {
+                                outs.write(buf, 0, len)
+                            }
+                            outs.flush()
+                        }
+                    }
+                    if (outFile.exists() && outFile.length() > 0) {
+                        return outFile
+                    }
+                }
+            } else {
+                val f = File(source)
+                if (f.exists() && f.length() > 0) {
+                    return f
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
     fun installApk(source: String) {
         if (!isAdded) return
         try {
-            val result = BlackBoxCore.get().installPackageAsUser(source, userID)
+            val apkFile = resolveApkPath(source)
+            if (apkFile == null) {
+                Toast.makeText(
+                    requireContext(),
+                    "Install failed: Cannot read APK from $source",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+
+            val result = BlackBoxCore.get().installPackageAsUser(apkFile.absolutePath, userID)
             if (result.success) {
                 Toast.makeText(requireContext(), "Installed in User $userID", Toast.LENGTH_SHORT).show()
                 (activity as? MainActivity)?.scanUser()
@@ -95,6 +164,37 @@ class AppsFragment : Fragment() {
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+    }
+
+    private class InstalledAppsAdapter(
+        private val items: List<ApplicationInfo>,
+        private val onClick: (ApplicationInfo) -> Unit
+    ) : RecyclerView.Adapter<InstalledAppsAdapter.AppVH>() {
+
+        class AppVH(view: View) : RecyclerView.ViewHolder(view) {
+            val icon: ImageView = view.findViewById(R.id.icon)
+            val name: TextView = view.findViewById(R.id.name)
+            val pkg: TextView = view.findViewById(R.id.packageName)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppVH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false)
+            return AppVH(v)
+        }
+
+        override fun onBindViewHolder(holder: AppVH, position: Int) {
+            val info = items[position]
+            val pm = holder.itemView.context.packageManager
+            try {
+                holder.icon.setImageDrawable(info.loadIcon(pm))
+            } catch (_: Throwable) {
+            }
+            holder.name.text = info.loadLabel(pm)?.toString() ?: info.packageName
+            holder.pkg.text = info.packageName
+            holder.itemView.setOnClickListener { onClick(info) }
+        }
+
+        override fun getItemCount(): Int = items.size
     }
 
     companion object {
