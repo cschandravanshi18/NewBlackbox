@@ -1,5 +1,6 @@
 package top.niunaijun.blackboxa.view.apps
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -11,7 +12,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackboxa.R
@@ -48,10 +49,12 @@ class AppsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        adapter = InstalledAppsAdapter(installedList) { appInfo ->
-            launchVirtualApp(appInfo.packageName)
-        }
-        binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
+        adapter = InstalledAppsAdapter(
+            items = installedList,
+            onClick = { appInfo -> launchVirtualApp(appInfo.packageName) },
+            onLongClick = { appInfo -> showAppOptionsDialog(appInfo) }
+        )
+        binding.recyclerView.layoutManager = GridLayoutManager(requireContext(), 4)
         binding.recyclerView.adapter = adapter
         refreshAppsList()
     }
@@ -118,28 +121,42 @@ class AppsFragment : Fragment() {
 
     fun installApk(source: String) {
         if (!isAdded) return
-        try {
-            val apkFile = resolveApkPath(source)
-            if (apkFile == null) {
-                Toast.makeText(
-                    requireContext(),
-                    "Install failed: Cannot read APK from $source",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            }
+        Toast.makeText(requireContext(), "Installing app...", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val apkFile = resolveApkPath(source)
+                if (apkFile == null) {
+                    activity?.runOnUiThread {
+                        if (isAdded) {
+                            Toast.makeText(
+                                requireContext(),
+                                "Install failed: Cannot read APK from $source",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@Thread
+                }
 
-            val result = BlackBoxCore.get().installPackageAsUser(apkFile.absolutePath, userID)
-            if (result.success) {
-                Toast.makeText(requireContext(), "Installed in User $userID", Toast.LENGTH_SHORT).show()
-                (activity as? MainActivity)?.scanUser()
-                refreshAppsList()
-            } else {
-                Toast.makeText(requireContext(), "Install failed: ${result.msg}", Toast.LENGTH_LONG).show()
+                val result = BlackBoxCore.get().installPackageAsUser(apkFile.absolutePath, userID)
+                activity?.runOnUiThread {
+                    if (!isAdded) return@runOnUiThread
+                    if (result.success) {
+                        Toast.makeText(requireContext(), getString(R.string.install_success), Toast.LENGTH_SHORT).show()
+                        (activity as? MainActivity)?.scanUser()
+                        refreshAppsList()
+                    } else {
+                        Toast.makeText(requireContext(), "Install failed: ${result.msg}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Throwable) {
+                activity?.runOnUiThread {
+                    if (isAdded) {
+                        Toast.makeText(requireContext(), "Install error: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
-        } catch (e: Throwable) {
-            Toast.makeText(requireContext(), "Install error: ${e.message}", Toast.LENGTH_LONG).show()
-        }
+        }.start()
     }
 
     fun launchVirtualApp(packageName: String) {
@@ -149,11 +166,46 @@ class AppsFragment : Fragment() {
             if (launchIntent != null) {
                 BlackBoxCore.get().startActivity(launchIntent, userID)
             } else {
-                Toast.makeText(requireContext(), "Launch intent not found for $packageName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(requireContext(), getString(R.string.start_fail), Toast.LENGTH_SHORT).show()
             }
         } catch (e: Throwable) {
             Toast.makeText(requireContext(), "Launch error: ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun showAppOptionsDialog(appInfo: ApplicationInfo) {
+        if (!isAdded) return
+        val pm = requireContext().packageManager
+        val label = try {
+            appInfo.loadLabel(pm)?.toString() ?: appInfo.packageName
+        } catch (_: Throwable) {
+            appInfo.packageName
+        }
+        val options = arrayOf(
+            getString(R.string.app_stop),
+            getString(R.string.app_clear),
+            getString(R.string.app_remove)
+        )
+        AlertDialog.Builder(requireContext())
+            .setTitle(label)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        BlackBoxCore.get().stopPackage(appInfo.packageName, userID)
+                        Toast.makeText(requireContext(), getString(R.string.is_stop, label), Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> {
+                        BlackBoxCore.get().clearPackage(appInfo.packageName, userID)
+                        Toast.makeText(requireContext(), getString(R.string.clear_success), Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> {
+                        BlackBoxCore.get().uninstallPackageAsUser(appInfo.packageName, userID)
+                        Toast.makeText(requireContext(), getString(R.string.uninstall_success), Toast.LENGTH_SHORT).show()
+                        refreshAppsList()
+                    }
+                }
+            }
+            .show()
     }
 
     override fun onResume() {
@@ -168,13 +220,13 @@ class AppsFragment : Fragment() {
 
     private class InstalledAppsAdapter(
         private val items: List<ApplicationInfo>,
-        private val onClick: (ApplicationInfo) -> Unit
+        private val onClick: (ApplicationInfo) -> Unit,
+        private val onLongClick: (ApplicationInfo) -> Unit
     ) : RecyclerView.Adapter<InstalledAppsAdapter.AppVH>() {
 
         class AppVH(view: View) : RecyclerView.ViewHolder(view) {
             val icon: ImageView = view.findViewById(R.id.icon)
             val name: TextView = view.findViewById(R.id.name)
-            val pkg: TextView = view.findViewById(R.id.packageName)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppVH {
@@ -189,9 +241,16 @@ class AppsFragment : Fragment() {
                 holder.icon.setImageDrawable(info.loadIcon(pm))
             } catch (_: Throwable) {
             }
-            holder.name.text = info.loadLabel(pm)?.toString() ?: info.packageName
-            holder.pkg.text = info.packageName
+            holder.name.text = try {
+                info.loadLabel(pm)?.toString() ?: info.packageName
+            } catch (_: Throwable) {
+                info.packageName
+            }
             holder.itemView.setOnClickListener { onClick(info) }
+            holder.itemView.setOnLongClickListener {
+                onLongClick(info)
+                true
+            }
         }
 
         override fun getItemCount(): Int = items.size
