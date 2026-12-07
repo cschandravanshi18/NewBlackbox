@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.delegate;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -11,6 +12,8 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
@@ -22,11 +25,11 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -39,6 +42,7 @@ import java.util.WeakHashMap;
 public final class BlackBoxShareAndExplorer {
 
     public static final String SHARE_FOLDER_NAME = "BlackBoxShare";
+    private static final String PREFS_NAME = "bb_share_explorer_prefs";
     private static final WeakHashMap<Activity, Boolean> ATTACHED = new WeakHashMap<>();
 
     private BlackBoxShareAndExplorer() {
@@ -90,13 +94,12 @@ public final class BlackBoxShareAndExplorer {
                 }
             }
 
-            if (!tmpFile.exists() || tmpFile.length() == 0 && data.length > 0) {
+            if (!tmpFile.exists() || (tmpFile.length() == 0 && data.length > 0)) {
                 throw new IllegalStateException("Temp file write incomplete");
             }
 
             if (targetFile.exists()) {
                 if (!tmpFile.renameTo(targetFile)) {
-                    // Fallback: copy tmpFile bytes into targetFile only if targetFile is writable
                     if (!targetFile.canWrite()) {
                         ensureWritablePermissions(parent, targetFile);
                     }
@@ -246,6 +249,18 @@ public final class BlackBoxShareAndExplorer {
         }
     }
 
+    private static String getAppScopeKey(Activity activity) {
+        try {
+            Class<?> bThread = Class.forName("top.niunaijun.blackbox.app.BActivityThread");
+            Object pkg = bThread.getMethod("getAppPackageName").invoke(null);
+            if (pkg != null && !String.valueOf(pkg).trim().isEmpty()) {
+                return String.valueOf(pkg).trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return activity.getPackageName();
+    }
+
     public static void attachDefaultExplorer(final Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
@@ -266,7 +281,11 @@ public final class BlackBoxShareAndExplorer {
                 return;
             }
 
-            Button btn = new Button(activity);
+            final FrameLayout container = (FrameLayout) root;
+            final String scopeKey = getAppScopeKey(activity);
+            final SharedPreferences prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
+            final Button btn = new Button(activity);
             btn.setText("BB Share");
             btn.setTextSize(11f);
             btn.setTextColor(Color.WHITE);
@@ -279,15 +298,95 @@ public final class BlackBoxShareAndExplorer {
             bg.setStroke(2, 0xFF38BDF8);
             btn.setBackground(bg);
 
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+            float density = activity.getResources().getDisplayMetrics().density;
+            final int defaultMarginSide = Math.round(16 * density);
+            final int defaultMarginBottom = Math.round(76 * density);
+
+            final FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            params.gravity = Gravity.BOTTOM | Gravity.END;
-            params.setMargins(16, 16, 16, 120);
+
+            boolean hasSavedPos = prefs.contains("pos_x_" + scopeKey) && prefs.contains("pos_y_" + scopeKey);
+            if (hasSavedPos) {
+                params.gravity = Gravity.TOP | Gravity.START;
+                params.leftMargin = Math.max(0, prefs.getInt("pos_x_" + scopeKey, defaultMarginSide));
+                params.topMargin = Math.max(0, prefs.getInt("pos_y_" + scopeKey, 200));
+            } else {
+                params.gravity = Gravity.BOTTOM | Gravity.END;
+                params.setMargins(defaultMarginSide, defaultMarginSide, defaultMarginSide, defaultMarginBottom);
+            }
+
+            btn.setOnTouchListener(new View.OnTouchListener() {
+                private float downRawX;
+                private float downRawY;
+                private int initialLeft;
+                private int initialTop;
+                private boolean isDragging;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downRawX = event.getRawX();
+                            downRawY = event.getRawY();
+                            isDragging = false;
+
+                            int currentLeft = ((lp.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.START)
+                                    ? lp.leftMargin
+                                    : Math.max(0, container.getWidth() - v.getWidth() - lp.rightMargin);
+                            int currentTop = ((lp.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP)
+                                    ? lp.topMargin
+                                    : Math.max(0, container.getHeight() - v.getHeight() - lp.bottomMargin);
+
+                            lp.gravity = Gravity.TOP | Gravity.START;
+                            lp.leftMargin = currentLeft;
+                            lp.topMargin = currentTop;
+                            lp.rightMargin = 0;
+                            lp.bottomMargin = 0;
+                            v.setLayoutParams(lp);
+
+                            initialLeft = currentLeft;
+                            initialTop = currentTop;
+                            return true;
+
+                        case MotionEvent.ACTION_MOVE:
+                            float dx = event.getRawX() - downRawX;
+                            float dy = event.getRawY() - downRawY;
+                            if (!isDragging && Math.hypot(dx, dy) > 12f) {
+                                isDragging = true;
+                            }
+                            if (isDragging) {
+                                int maxX = Math.max(0, container.getWidth() - v.getWidth());
+                                int maxY = Math.max(0, container.getHeight() - v.getHeight());
+                                lp.leftMargin = Math.max(0, Math.min(maxX, initialLeft + Math.round(dx)));
+                                lp.topMargin = Math.max(0, Math.min(maxY, initialTop + Math.round(dy)));
+                                v.setLayoutParams(lp);
+                            }
+                            return true;
+
+                        case MotionEvent.ACTION_UP:
+                            if (isDragging) {
+                                prefs.edit()
+                                        .putInt("pos_x_" + scopeKey, lp.leftMargin)
+                                        .putInt("pos_y_" + scopeKey, lp.topMargin)
+                                        .apply();
+                            } else {
+                                v.performClick();
+                                showRootChooser(activity);
+                            }
+                            return true;
+
+                        case MotionEvent.ACTION_CANCEL:
+                            return true;
+                    }
+                    return false;
+                }
+            });
 
             btn.setOnClickListener(v -> showRootChooser(activity));
-            ((FrameLayout) root).addView(btn, params);
+            container.addView(btn, params);
         });
     }
 
@@ -475,7 +574,7 @@ public final class BlackBoxShareAndExplorer {
     private static byte[] readAllBytes(InputStream in) throws Exception {
         byte[] buf = new byte[8192];
         int n;
-        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
         while ((n = in.read(buf)) != -1) {
             baos.write(buf, 0, n);
         }
