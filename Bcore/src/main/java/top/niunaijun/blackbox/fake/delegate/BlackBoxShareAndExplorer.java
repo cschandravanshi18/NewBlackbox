@@ -7,9 +7,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -22,6 +24,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -37,6 +40,9 @@ import java.util.Locale;
 import java.util.WeakHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
 
 public final class BlackBoxShareAndExplorer {
 
@@ -54,6 +60,42 @@ public final class BlackBoxShareAndExplorer {
 
     public static File getDiagnosticsShareDir() {
         return new File(getMainDeviceShareDir(), DIAGNOSTICS_SUBFOLDER);
+    }
+
+    public static String getHostPackageName(Context context) {
+        try {
+            String hp = BlackBoxCore.getHostPkg();
+            if (hp != null && !hp.trim().isEmpty()) {
+                return hp.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (context != null && context.getPackageName() != null && !context.getPackageName().isEmpty()) {
+            return context.getPackageName();
+        }
+        return "com.magicbox.app";
+    }
+
+    public static File getBlackBoxRootDir(Context context) {
+        String hostPkg = getHostPackageName(context);
+        File f = new File("/data/user/0/" + hostPkg + "/blackbox");
+        if (f.exists() || f.canRead()) {
+            return f;
+        }
+        File alt = new File("/data/data/" + hostPkg + "/blackbox");
+        return alt.exists() ? alt : f;
+    }
+
+    public static File getClonedUsersRootDir(Context context) {
+        return new File(getBlackBoxRootDir(context), "data/user");
+    }
+
+    public static File getClonedAppDataDir(Context context, String packageName, int userId) {
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return null;
+        }
+        int uid = Math.max(0, userId);
+        return new File(getClonedUsersRootDir(context), uid + "/" + packageName.trim());
     }
 
     public static String copyFileToMainShare(Context context, File srcFile, String customName) {
@@ -179,31 +221,38 @@ public final class BlackBoxShareAndExplorer {
         return "unknown";
     }
 
-    public static String replaceFileFromMainShare(Context context, File targetFile, File replacementFile) {
+    private static void ensureWritable(File f) {
+        if (f == null) return;
+        try {
+            f.setReadable(true, false);
+            f.setWritable(true, true);
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && f.exists()) {
+            try {
+                Os.chmod(f.getAbsolutePath(), 0666);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static String writeBytesToFile(Context context, File targetFile, byte[] bytes) {
         try {
             if (targetFile == null) {
                 return "ERR: Target file is null";
-            }
-            if (replacementFile == null || !replacementFile.exists() || !replacementFile.isFile() || !replacementFile.canRead()) {
-                return "ERR: Replacement file not readable in BBShare";
-            }
-            if (targetFile.exists() && !targetFile.canWrite()) {
-                return "ERR: Target not writable (w=false): " + targetFile.getAbsolutePath();
             }
             File parent = targetFile.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return "ERR: Cannot create parent dir";
             }
+            ensureWritable(parent);
+            ensureWritable(targetFile);
 
-            try (InputStream in = new FileInputStream(replacementFile);
-                 OutputStream out = new FileOutputStream(targetFile, false)) {
-                byte[] buf = new byte[8192];
-                int len;
-                while ((len = in.read(buf)) != -1) {
-                    out.write(buf, 0, len);
-                }
+            try (OutputStream out = new FileOutputStream(targetFile, false)) {
+                out.write(bytes);
                 out.flush();
             }
+            ensureWritable(targetFile);
 
             if (context != null) {
                 MediaScannerConnection.scanFile(
@@ -213,7 +262,29 @@ public final class BlackBoxShareAndExplorer {
                         null
                 );
             }
-            return "REPLACED_OK: " + targetFile.getName() + " <- " + replacementFile.getName() + " (" + targetFile.length() + "B)";
+            return "SAVED_OK: " + targetFile.getAbsolutePath() + " (" + targetFile.length() + "B)";
+        } catch (Exception e) {
+            return "ERR: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String replaceFileFromMainShare(Context context, File targetFile, File replacementFile) {
+        try {
+            if (targetFile == null) {
+                return "ERR: Target file is null";
+            }
+            if (replacementFile == null || !replacementFile.exists() || !replacementFile.isFile() || !replacementFile.canRead()) {
+                return "ERR: Replacement file not readable in BBShare";
+            }
+            byte[] data;
+            try (InputStream in = new FileInputStream(replacementFile)) {
+                data = readAllBytes(in, 16 * 1024 * 1024);
+            }
+            String res = writeBytesToFile(context, targetFile, data);
+            if (res.startsWith("SAVED_OK:")) {
+                return "REPLACED_OK: " + targetFile.getName() + " <- " + replacementFile.getName() + " (" + targetFile.length() + "B)";
+            }
+            return res;
         } catch (Exception e) {
             return "ERR: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
@@ -314,6 +385,23 @@ public final class BlackBoxShareAndExplorer {
     }
 
     private static void showRootChooser(final Activity activity) {
+        int activeUserId = 0;
+        try {
+            int u = BActivityThread.getUserId();
+            if (u >= 0) activeUserId = u;
+        } catch (Throwable ignored) {
+        }
+
+        String activePkg = null;
+        try {
+            activePkg = BActivityThread.getAppPackageName();
+        } catch (Throwable ignored) {
+        }
+        if (activePkg == null || activePkg.isEmpty()) {
+            activePkg = activity.getPackageName();
+        }
+
+        File currentClonedAppDir = getClonedAppDataDir(activity, activePkg, activeUserId);
         File dataDir = activity.getApplicationInfo().dataDir != null
                 ? new File(activity.getApplicationInfo().dataDir)
                 : activity.getFilesDir().getParentFile();
@@ -321,12 +409,17 @@ public final class BlackBoxShareAndExplorer {
         File cacheDir = activity.getCacheDir();
         File sharedPrefsDir = dataDir != null ? new File(dataDir, "shared_prefs") : null;
         File databasesDir = dataDir != null ? new File(dataDir, "databases") : null;
+        File clonedUsersRoot = getClonedUsersRootDir(activity);
         File shareDir = getMainDeviceShareDir();
         File diagDir = getDiagnosticsShareDir();
 
         final List<File> targets = new ArrayList<>();
         final List<String> labels = new ArrayList<>();
 
+        if (currentClonedAppDir != null) {
+            addTargetIfPresent(targets, labels, "Cloned App Data (" + activePkg + " u" + activeUserId + ")", currentClonedAppDir);
+        }
+        addTargetIfPresent(targets, labels, "All Cloned Apps (Users)", clonedUsersRoot);
         addTargetIfPresent(targets, labels, "App Data Root", dataDir);
         addTargetIfPresent(targets, labels, "shared_prefs", sharedPrefsDir);
         addTargetIfPresent(targets, labels, "databases", databasesDir);
@@ -398,12 +491,41 @@ public final class BlackBoxShareAndExplorer {
                         showFileDialog(activity, picked);
                     }
                 })
+                .setPositiveButton("New File", (dialog, which) -> showNewFileDialog(activity, dir))
                 .setNegativeButton("Back", null)
                 .show();
     }
 
+    private static void showNewFileDialog(final Activity activity, final File parentDir) {
+        final EditText input = new EditText(activity);
+        input.setHint("e.g. notes.txt or config.json");
+        input.setPadding(24, 16, 24, 16);
+
+        new AlertDialog.Builder(activity)
+                .setTitle("Create File in " + parentDir.getName())
+                .setView(input)
+                .setPositiveButton("Create & Edit", (d, w) -> {
+                    String name = input.getText() != null ? input.getText().toString().trim() : "";
+                    if (name.isEmpty()) {
+                        Toast.makeText(activity, "File name cannot be empty", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    File created = new File(parentDir, name);
+                    if (!created.exists()) {
+                        String res = writeBytesToFile(activity, created, new byte[0]);
+                        if (!res.startsWith("SAVED_OK:")) {
+                            Toast.makeText(activity, res, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+                    showEditFileDialog(activity, created);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private static void showFileDialog(final Activity activity, final File file) {
-        final String preview = readPreview(file, 4096);
+        final String preview = readPreview(file, 8192);
 
         TextView tv = new TextView(activity);
         tv.setText(preview);
@@ -427,7 +549,7 @@ public final class BlackBoxShareAndExplorer {
     }
 
     private static void showEditFileDialog(final Activity activity, final File file) {
-        String currentContent = readPreview(file, 32768);
+        String currentContent = readEditableText(file, 262144);
 
         final EditText editor = new EditText(activity);
         editor.setText(currentContent);
@@ -443,19 +565,12 @@ public final class BlackBoxShareAndExplorer {
                 .setTitle("Edit: " + file.getName() + " (w=" + file.canWrite() + ")")
                 .setView(scroll)
                 .setPositiveButton("Save", (d, w) -> {
-                    try {
-                        if (!file.canWrite()) {
-                            Toast.makeText(activity, "ERR: Target file not writable", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        String updated = editor.getText().toString();
-                        try (OutputStream out = new FileOutputStream(file, false)) {
-                            out.write(updated.getBytes(StandardCharsets.UTF_8));
-                            out.flush();
-                        }
-                        Toast.makeText(activity, "SAVED: " + file.length() + "B", Toast.LENGTH_SHORT).show();
-                    } catch (Exception e) {
-                        Toast.makeText(activity, "ERR: " + e.getClass().getSimpleName() + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    String updated = editor.getText().toString();
+                    String res = writeBytesToFile(activity, file, updated.getBytes(StandardCharsets.UTF_8));
+                    if (res.startsWith("SAVED_OK:")) {
+                        Toast.makeText(activity, "SAVED: " + file.length() + "B -> " + file.getName(), Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(activity, res, Toast.LENGTH_LONG).show();
                     }
                 })
                 .setNegativeButton("Cancel", null)
@@ -493,15 +608,44 @@ public final class BlackBoxShareAndExplorer {
                 .show();
     }
 
+    private static byte[] readAllBytes(InputStream in, int maxBytes) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int len;
+        while ((len = in.read(buf)) != -1) {
+            int allowed = Math.min(len, Math.max(0, maxBytes - total));
+            if (allowed > 0) {
+                baos.write(buf, 0, allowed);
+                total += allowed;
+            }
+            if (total >= maxBytes) {
+                break;
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    private static String readEditableText(File file, int maxBytes) {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] raw = readAllBytes(in, maxBytes);
+            if (raw.length == 0) {
+                return "";
+            }
+            return new String(raw, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static String readPreview(File file, int maxBytes) {
         try (InputStream in = new FileInputStream(file)) {
-            byte[] buf = new byte[Math.min(maxBytes, (int) Math.max(1, Math.min(file.length(), maxBytes)))];
-            int read = in.read(buf);
-            if (read <= 0) {
+            byte[] raw = readAllBytes(in, maxBytes);
+            if (raw.length == 0) {
                 return "<empty>";
             }
-            String text = new String(buf, 0, read, StandardCharsets.UTF_8);
-            if (file.length() > read) {
+            String text = new String(raw, StandardCharsets.UTF_8);
+            if (file.length() > raw.length) {
                 text += "\n\n... [truncated, total=" + file.length() + "B]";
             }
             return text;
