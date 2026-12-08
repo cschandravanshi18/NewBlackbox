@@ -18,6 +18,8 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -209,6 +211,33 @@ public class ActivityManagerCommonProxy {
         }
     }
 
+    private static Uri createHostCameraUri(Context ctx, File hostTempFile) {
+        if (ctx == null || hostTempFile == null) {
+            return null;
+        }
+        String pkg = getEffectiveHostPkg();
+        String[] authorities = new String[]{
+                pkg + ".fileprovider",
+                ctx.getPackageName() + ".fileprovider",
+                "com.magicbox.app.fileprovider",
+                "top.niunaijun.blackbox.fileprovider"
+        };
+        for (String auth : authorities) {
+            try {
+                Uri u = FileProvider.getUriForFile(ctx, auth, hostTempFile);
+                if (u != null) {
+                    return u;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            return FileProviderHandler.convertFileUri(ctx, Uri.fromFile(hostTempFile));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static void prepareImageCaptureIntent(Intent intent) {
         if (intent == null || !MediaStore.ACTION_IMAGE_CAPTURE.equals(intent.getAction())) {
             return;
@@ -245,16 +274,12 @@ public class ActivityManagerCommonProxy {
                 //noinspection ResultOfMethodCallIgnored
                 hostTempFile.createNewFile();
 
-                Uri hostUri = null;
-                try {
-                    hostUri = FileProviderHandler.convertFileUri(ctx, Uri.fromFile(hostTempFile));
-                } catch (Throwable ignored) {
-                }
-
+                Uri hostUri = createHostCameraUri(ctx, hostTempFile);
                 if (hostUri != null) {
                     intent.putExtra(MediaStore.EXTRA_OUTPUT, hostUri);
                     intent.setClipData(ClipData.newUri(ctx.getContentResolver(), "camera_output", hostUri));
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    Slog.d(TAG, "IMAGE_CAPTURE hostUri=" + hostUri + " -> virtualDest=" + virtualDest);
 
                     if (virtualDest != null) {
                         final FileObserver observer = new FileObserver(
@@ -273,6 +298,7 @@ public class ActivityManagerCommonProxy {
                     }
                 } else {
                     intent.removeExtra(MediaStore.EXTRA_OUTPUT);
+                    Slog.w(TAG, "Removed inaccessible EXTRA_OUTPUT for IMAGE_CAPTURE");
                 }
             }
         } catch (Throwable t) {
@@ -790,3 +816,8 @@ public class ActivityManagerCommonProxy {
         }
     }
 }
+```[cite: 34]
+
+### सत्यापन
+* प्रोजेक्ट बिल्ड करके इंस्टॉल करें और VSK ऐप में फोटो बटन पर टैप करें; Logcat में `IMAGE_CAPTURE hostUri=content://...` दिखना चाहिए और फ़ोन का कैमरा ऐप खुलना चाहिए[cite: 35, 36]।
+* यदि `IMAGE_CAPTURE hostUri=...` लॉग में न दिखे या `Removed inaccessible EXTRA_OUTPUT` दिखे, तो `AndroidManifest.xml` में घोषित `FileProvider` की `android:authorities` साझा करें ताकि हम उसका सटीक नाम जोड़ सकें[cite: 34]।
