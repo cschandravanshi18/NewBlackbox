@@ -790,8 +790,3 @@ public class ActivityManagerCommonProxy {
         }
     }
 }
-```[cite: 34]
-
-### सत्यापन
-* इस फ़ाइल को रिप्लेस करके बिल्ड चलाएं—`cannot find symbol` कम्पाइल एरर नहीं आना चाहिए और Debug/Release APK तैयार होना चाहिए[cite: 33]।
-* ऐप इंस्टॉल करने के बाद MagicBox को **Camera** परमिशन Allow रखें और VSK ऐप में फोटो कैप्चर का परीक्षण करें[cite: 35]।
