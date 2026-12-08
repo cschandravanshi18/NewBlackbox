@@ -816,8 +816,3 @@ public class ActivityManagerCommonProxy {
         }
     }
 }
-```[cite: 34]
-
-### सत्यापन
-* प्रोजेक्ट बिल्ड करके इंस्टॉल करें और VSK ऐप में फोटो बटन पर टैप करें; Logcat में `IMAGE_CAPTURE hostUri=content://...` दिखना चाहिए और फ़ोन का कैमरा ऐप खुलना चाहिए[cite: 35, 36]।
-* यदि `IMAGE_CAPTURE hostUri=...` लॉग में न दिखे या `Removed inaccessible EXTRA_OUTPUT` दिखे, तो `AndroidManifest.xml` में घोषित `FileProvider` की `android:authorities` साझा करें ताकि हम उसका सटीक नाम जोड़ सकें[cite: 34]।
