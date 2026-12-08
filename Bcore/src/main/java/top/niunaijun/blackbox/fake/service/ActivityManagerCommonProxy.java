@@ -188,6 +188,7 @@ public class ActivityManagerCommonProxy {
         try {
             File parent = dst.getParentFile();
             if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
                 parent.mkdirs();
             }
             try (InputStream in = new FileInputStream(src);
@@ -199,7 +200,9 @@ public class ActivityManagerCommonProxy {
                 }
                 out.flush();
             }
+            //noinspection ResultOfMethodCallIgnored
             dst.setReadable(true, false);
+            //noinspection ResultOfMethodCallIgnored
             dst.setWritable(true, false);
         } catch (Throwable t) {
             Slog.w(TAG, "copyFileRaw failed: " + t.getMessage());
@@ -233,34 +236,43 @@ public class ActivityManagerCommonProxy {
             if (hostCamDir == null) {
                 hostCamDir = ctx.getCacheDir();
             }
-            if (!hostCamDir.exists() && !hostCamDir.mkdirs()) {
-                return;
-            }
+            if (hostCamDir != null && (hostCamDir.exists() || hostCamDir.mkdirs())) {
+                final File hostTempFile = new File(hostCamDir, fileName);
+                if (hostTempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    hostTempFile.delete();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                hostTempFile.createNewFile();
 
-            final File hostTempFile = new File(hostCamDir, fileName);
-            if (hostTempFile.exists()) {
-                hostTempFile.delete();
-            }
-            hostTempFile.createNewFile();
+                Uri hostUri = null;
+                try {
+                    hostUri = FileProviderHandler.convertFileUri(ctx, Uri.fromFile(hostTempFile));
+                } catch (Throwable ignored) {
+                }
 
-            Uri hostUri = FileProviderHandler.convertFileUri(ctx, Uri.fromFile(hostTempFile));
-            if (hostUri != null) {
-                intent.putExtra(MediaStore.EXTRA_OUTPUT, hostUri);
-                intent.setClipData(ClipData.newUri(ctx.getContentResolver(), "camera_output", hostUri));
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if (hostUri != null) {
+                    intent.putExtra(MediaStore.EXTRA_OUTPUT, hostUri);
+                    intent.setClipData(ClipData.newUri(ctx.getContentResolver(), "camera_output", hostUri));
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
 
-                if (virtualDest != null) {
-                    final FileObserver observer = new FileObserver(hostCamDir.getAbsolutePath(),
-                            FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
-                        @Override
-                        public void onEvent(int event, String path) {
-                            if (path != null && path.equals(hostTempFile.getName()) && hostTempFile.length() > 0) {
-                                copyFileRaw(hostTempFile, virtualDest);
+                    if (virtualDest != null) {
+                        final FileObserver observer = new FileObserver(
+                                hostCamDir.getAbsolutePath(),
+                                FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO
+                        ) {
+                            @Override
+                            public void onEvent(int event, String path) {
+                                if (path != null && path.equals(hostTempFile.getName()) && hostTempFile.length() > 0) {
+                                    copyFileRaw(hostTempFile, virtualDest);
+                                }
                             }
-                        }
-                    };
-                    observer.startWatching();
-                    new Handler(Looper.getMainLooper()).postDelayed(observer::stopWatching, 120_000L);
+                        };
+                        observer.startWatching();
+                        new Handler(Looper.getMainLooper()).postDelayed(observer::stopWatching, 120_000L);
+                    }
+                } else {
+                    intent.removeExtra(MediaStore.EXTRA_OUTPUT);
                 }
             }
         } catch (Throwable t) {
@@ -778,3 +790,8 @@ public class ActivityManagerCommonProxy {
         }
     }
 }
+```[cite: 34]
+
+### सत्यापन
+* इस फ़ाइल को रिप्लेस करके बिल्ड चलाएं—`cannot find symbol` कम्पाइल एरर नहीं आना चाहिए और Debug/Release APK तैयार होना चाहिए[cite: 33]।
+* ऐप इंस्टॉल करने के बाद MagicBox को **Camera** परमिशन Allow रखें और VSK ऐप में फोटो कैप्चर का परीक्षण करें[cite: 35]।
