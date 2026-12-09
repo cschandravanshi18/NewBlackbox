@@ -216,6 +216,10 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         return null;
     }
 
+    private static double round7(double value) {
+        return Math.round(value * 10_000_000.0) / 10_000_000.0;
+    }
+
     public static Location getJitteredSystemLocation() {
         int userId = resolveUserId();
         String pkg = resolvePackageName();
@@ -246,13 +250,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
         double deltaLng = (w * Math.sin(t)) / cosLat;
 
-        loc.setLatitude(baseLat + deltaLat);
-        loc.setLongitude(baseLng + deltaLng);
+        double finalLat = round7(baseLat + deltaLat);
+        double finalLng = round7(baseLng + deltaLng);
+
+        loc.setLatitude(finalLat);
+        loc.setLongitude(finalLng);
         loc.setTime(System.currentTimeMillis());
         loc.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
         loc.setAccuracy(5.0f + sRandom.nextFloat() * 10.0f);
         clearMockFlags(loc);
-        Log.d(TAG, "Jittered location for " + pkg + ": lat=" + loc.getLatitude() + ", lng=" + loc.getLongitude());
+        Log.d(TAG, "Jittered location for " + pkg + ": lat=" + finalLat + ", lng=" + finalLng);
         return loc;
     }
 
@@ -553,3 +560,8 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 }
+```[cite: 12]
+
+### सत्यापन
+* फ़ाइल को कॉपी करते समय केवल `package ...` से लेकर अंतिम `}` तक ही लें।
+* ऐप बिल्ड व इंस्टॉल करने के बाद Logcat में `Jittered location for ...: lat=..., lng=...` देखें—`lat` और `lng` दोनों में दशमलव के बाद 7 अंक (जैसे `22.0016013`) आने चाहिए[cite: 12]।
