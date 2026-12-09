@@ -560,8 +560,3 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 }
-```[cite: 12]
-
-### सत्यापन
-* फ़ाइल को कॉपी करते समय केवल `package ...` से लेकर अंतिम `}` तक ही लें।
-* ऐप बिल्ड व इंस्टॉल करने के बाद Logcat में `Jittered location for ...: lat=..., lng=...` देखें—`lat` और `lng` दोनों में दशमलव के बाद 7 अंक (जैसे `22.0016013`) आने चाहिए[cite: 12]।
